@@ -407,8 +407,9 @@ static void core_game_options_click(void)
         if (serial_off) core_rec_w(core_stats(!player),6) = 1;
         break;
     case 9:
-        /* Port: the world screen would leave the y=8 exchange unanswered. */
-        if (!core_req.saved_serial && core_link) { POP_LOG_INFO("LAN: CONQUEST is single-player; choose ONE PLAYER first"); break; }
+        /* LAB_47CBA asm:13225-13239: only with _serial_off set (ONE PLAYER
+         * first during a link); the y=8 packet follows the world screen. */
+        if (!serial_off) break;
         core_game_tick(9,10); core_message[0] = 0; core_world_open(CORE_WORLD_OPTIONS); return;
     case 10: core_game_tick(10,9); in_conquest = -1; break;
     case 11: core_set_options_open(); return;
@@ -1285,7 +1286,12 @@ static void core_world_return(int result)
 {
     in_conquest = (int16_t)result;
     if (result == -1 && core_world.origin != CORE_WORLD_OPTIONS) { core_world_open(core_world.origin); return; }
-    if (core_world.origin == CORE_WORLD_OPTIONS) options_new_map = 1;
+    if (core_world.origin == CORE_WORLD_OPTIONS) {
+        options_new_map = 1;
+        /* _game_options returns to _do_action, which sends the y=8 state
+         * (asm:18734-18753) before the _new_map restart. */
+        core_serial_y8_send();
+    }
     if (result == -1 && !core_custom_new_map(1)) {
         POP_LOG_ERROR("World selection: landscape %d could not be started.", (int)seed);
         in_conquest = core_req.saved_conquest;

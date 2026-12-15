@@ -30,7 +30,7 @@ typedef struct {
     size_t head, size, capacity;
 } ByteQueue;
 
-enum { LINK_MEMORY, LINK_TCP_HOST, LINK_TCP_JOIN };
+enum { LINK_MEMORY, LINK_TCP_HOST, LINK_TCP_JOIN, LINK_STREAM };
 
 struct SerialLink {
     int kind;
@@ -106,6 +106,17 @@ int serial_link_mem_pair(SerialLink **a, SerialLink **b)
     return 1;
 }
 
+void serial_link_mem_unplug(SerialLink *link)
+{
+    if (!link || link->kind != LINK_MEMORY) return;
+    SerialLink *ends[2] = {link, link->peer};
+    for (int index = 0; index < 2; ++index) {
+        if (!ends[index]) continue;
+        ends[index]->state = SERIAL_LINK_CLOSED;
+        ends[index]->rx.head = ends[index]->rx.size = 0;
+    }
+}
+
 static void set_error(char *error, size_t size, const char *what, int code)
 {
     if (error && size) snprintf(error, size, "%s: %s", what, code ? strerror(code) : "failed");
@@ -124,28 +135,53 @@ static void tune_socket(int fd)
 #endif
 }
 
-SerialLink *serial_link_tcp_host(uint16_t port, char *error, size_t error_size)
+/* Listen on port (0 = any); returns the socket, the bound port in *port. */
+static int tcp_listen(uint16_t *port, char *error, size_t error_size)
 {
-    SerialLink *link = link_new(LINK_TCP_HOST);
-    if (!link) { set_error(error, error_size, "host", ENOMEM); return NULL; }
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { set_error(error, error_size, "socket", errno); free(link); return NULL; }
+    if (fd < 0) { set_error(error, error_size, "socket", errno); return -1; }
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in address;
     memset(&address, 0, sizeof address);
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons(port);
+    address.sin_port = htons(*port);
     if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, 1) || !make_nonblocking(fd)) {
         set_error(error, error_size, "listen", errno);
-        close(fd); free(link); return NULL;
+        close(fd); return -1;
     }
     socklen_t size = sizeof address;
-    if (!getsockname(fd, (struct sockaddr *)&address, &size)) port = ntohs(address.sin_port);
+    if (!getsockname(fd, (struct sockaddr *)&address, &size)) *port = ntohs(address.sin_port);
+    return fd;
+}
+
+SerialLink *serial_link_tcp_host(uint16_t port, char *error, size_t error_size)
+{
+    SerialLink *link = link_new(LINK_TCP_HOST);
+    if (!link) { set_error(error, error_size, "host", ENOMEM); return NULL; }
+    int fd = tcp_listen(&port, error, error_size);
+    if (fd < 0) { free(link); return NULL; }
     link->listen_fd = fd; link->port = port; link->state = SERIAL_LINK_CONNECTING;
     snprintf(link->description, sizeof link->description, "HOST :%u", (unsigned)port);
     return link;
+}
+
+int serial_link_stream_pair(SerialLink **a, SerialLink **b)
+{
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds)) return 0;
+    SerialLink *left = link_new(LINK_STREAM), *right = link_new(LINK_STREAM);
+    if (!left || !right || !make_nonblocking(fds[0]) || !make_nonblocking(fds[1])) {
+        free(left); free(right); close(fds[0]); close(fds[1]); return 0;
+    }
+    left->fd = fds[0]; right->fd = fds[1];
+    left->state = right->state = SERIAL_LINK_OPEN;
+    left->ever_open = right->ever_open = 1;
+    snprintf(left->description, sizeof left->description, "STREAM");
+    snprintf(right->description, sizeof right->description, "STREAM");
+    *a = left; *b = right;
+    return 1;
 }
 
 SerialLink *serial_link_tcp_join(const char *host, uint16_t port, char *error, size_t error_size)
@@ -244,11 +280,44 @@ SerialLinkState serial_link_poll(SerialLink *link)
 
 SerialLinkState serial_link_state(const SerialLink *link) { return link ? link->state : SERIAL_LINK_CLOSED; }
 
+void serial_link_hangup(SerialLink *link)
+{
+    if (!link) return;
+    if (link->kind == LINK_MEMORY) serial_link_mem_unplug(link);
+    else tcp_drop(link);
+}
+
+int serial_link_reopen(SerialLink *link)
+{
+    if (!link) return 0;
+    if (link->state != SERIAL_LINK_CLOSED) return 1;
+    link->rx.head = link->rx.size = 0;
+    link->tx.head = link->tx.size = 0;
+    if (link->kind == LINK_MEMORY) {
+        link->state = SERIAL_LINK_CONNECTING;
+        if (link->peer && link->peer->state == SERIAL_LINK_CONNECTING)
+            link->state = link->peer->state = SERIAL_LINK_OPEN;
+        return 1;
+    }
+    if (link->kind == LINK_TCP_HOST) {
+        uint16_t port = link->port;
+        int fd = tcp_listen(&port, NULL, 0);
+        if (fd < 0) return 0;
+        link->listen_fd = fd; link->state = SERIAL_LINK_CONNECTING;
+        return 1;
+    }
+    if (link->kind == LINK_TCP_JOIN) {
+        link->retry_at = 0; link->state = SERIAL_LINK_CONNECTING;
+        return 1;
+    }
+    return 0;
+}
+
 size_t serial_link_write(SerialLink *link, const void *data, size_t size)
 {
     if (!link || link->state != SERIAL_LINK_OPEN) return 0;
     if (link->kind == LINK_MEMORY) {
-        if (!link->peer || !queue_push(&link->peer->rx, data, size)) return 0;
+        if (!link->peer || link->peer->state != SERIAL_LINK_OPEN || !queue_push(&link->peer->rx, data, size)) return 0;
         return size;
     }
     if (!queue_push(&link->tx, data, size)) return 0;

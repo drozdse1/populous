@@ -83,7 +83,17 @@ static void core_serial_detach(void)
     if (core_link) serial_link_close(core_link);
     core_link = NULL;
 }
-static int core_link_dead(void) { return !core_link || serial_link_state(core_link) == SERIAL_LINK_CLOSED; }
+/* The Amiga's serial port is always there: after the other side went away
+ * the original simply uses it again when TWO PLAYERS writes its 'r's. The
+ * host adapter plugs a CLOSED line back in at that point (host listens
+ * again, join reconnects to the last address). */
+static void core_serial_replug(void)
+{
+    if (!core_link || serial_link_state(core_link) != SERIAL_LINK_CLOSED) return;
+    if (serial_link_reopen(core_link)) POP_LOG_INFO("LAN link %s: reopened", serial_link_describe(core_link));
+    else POP_LOG_ERROR("LAN link %s: could not be reopened", serial_link_describe(core_link));
+    core_link_reported = -1;
+}
 static int core_serial_count(void) { return (serial_wr - serial_rd + SERIAL_RING_SIZE) % SERIAL_RING_SIZE; }
 
 /* _r_ser_buff asm:20058-20071, once per received byte. The original ring
@@ -121,7 +131,9 @@ static void core_write_serial(const void *data, int size)
 }
 /* One pass of _read_serial asm:20080-20137: the cancel test comes first
  * (with cancel set), then the bytes that have arrived. 1 all read, 0 still
- * waiting, -1 aborted (cancel, or the line is gone and the ring empty). */
+ * waiting, -1 aborted. Like the original, which has no carrier detection,
+ * a line that is gone only means no more bytes: the wait goes on until
+ * Shift+Esc or the requester's CANCEL. */
 static int core_read_serial(uint8_t *buffer, int size, int *got, int cancel)
 {
     core_serial_pump();
@@ -130,8 +142,7 @@ static int core_read_serial(uint8_t *buffer, int size, int *got, int cancel)
         buffer[(*got)++] = serial_ring[serial_rd];
         serial_rd = (int16_t)((serial_rd + 1) % SERIAL_RING_SIZE);
     }
-    if (*got == size) return 1;
-    return core_link_dead() ? -1 : 0;
+    return *got == size;
 }
 
 /* The 22 handshake bytes: the ring first, then only as many from the line,
@@ -148,8 +159,7 @@ static int core_read_exact(uint8_t *buffer, int size, int *got)
         serial_link_poll(core_link);
         *got += (int)serial_link_read(core_link, buffer + *got, (size_t)(size - *got));
     }
-    if (*got == size) return 1;
-    return core_link_dead() && !serial_link_available(core_link) ? -1 : 0;
+    return *got == size;
 }
 
 /* _compress asm:21105-21123: cmd 4 bits, x and y 6 bits each. */
@@ -227,8 +237,6 @@ static int core_smsg_text;
 static void core_smsg_layout(int draw) { core_buttons_install(); core_requester(0x28,0x3c,0x100,0x50,core_end_ok,NULL,draw); }
 static void core_serial_message(int text)
 {
-    /* Port: a dropped connection says so instead of the call site's text. */
-    if (core_link && core_link_dead()) text = CORE_G_GONE;
     POP_LOGW("LAN", "%s", core_g_text[text]);
     core_smsg_text = text;
     if (quick_io) {
@@ -255,8 +263,6 @@ static void core_smsg_click(void)
     core_clear_terrain_mailboxes();
     stats_build_mode(not_player) = 1;   /* the computer takes the other side */
     core_req.kind = CORE_REQ_NONE;
-    /* Port: hang up, so the other side learns the line is gone. */
-    core_serial_detach();
     core_serial_continue();
 }
 static void core_draw_smsg(void)
@@ -310,7 +316,7 @@ again:
     s->byte = 0;
 bad:
     core_write_serial("b", 1);
-    if (core_serial_cancel || (core_link_dead() && !core_serial_count())) CORE_CORO_RETURN(s, 1);
+    if (core_serial_cancel) CORE_CORO_RETURN(s, 1);
     core_serial_pump();
     if (core_check_serial(1)) { s->got = 0; core_read_serial(&s->byte, 1, &s->got, 0); }
     if (s->byte == 'g') goto again;
@@ -565,9 +571,9 @@ static void core_serial_options_closed(void)
 }
 /* _game_options returned (asm:18734-18753): if the link was up when it
  * opened, send the 12-byte state, then the shared tail. 1 = handled. */
-static int core_serial_game_options_closed(void)
+static void core_serial_y8_send(void)
 {
-    if (!core_y8_local) return 0;
+    if (!core_y8_local) return;
     core_y8_local = 0;
     if (!core_req.saved_serial) {
         uint8_t *packet = (uint8_t *)core_message;
@@ -578,6 +584,11 @@ static int core_serial_game_options_closed(void)
         packet[9] = (uint8_t)saved_flag; packet[10] = (uint8_t)serial_off; packet[11] = (uint8_t)bring_up_two;
         core_write_serial(packet, 12);
     }
+}
+static int core_serial_game_options_closed(void)
+{
+    if (!core_y8_local) return 0;
+    core_serial_y8_send();
     core_y8_tail();
     return 1;
 }
@@ -585,7 +596,6 @@ static int core_serial_game_options_closed(void)
 /* ---- The message requester: _get_a_message / y=2 receive ---------------- */
 
 #define CORE_MESSAGE_BOXES 0x1c       /* _get_name(..., 0x1c) asm:11172 */
-#define CORE_MESSAGE_KEEP  0x28       /* _message up to _bring_up_two (A4 0x3080) */
 static struct { int length, blink, received, done; } core_msg;
 static void core_msg_layout(int draw)
 {
@@ -630,8 +640,23 @@ static void core_msg_in_open(void)
     core_msg_layout(0); tempo = 0;
     core_serial_wait_since = SDL_GetTicks(); core_serial_cancel = 0;
 }
-/* asm:18504-18548: one byte at a time until 'e' or 100 bytes. The port
- * keeps the first 39 so a long line cannot reach _bring_up_two. */
+/* asm:18504-18548: one byte at a time into _message[i] (the 'e' too),
+ * clearing _message[i+1], until 'e' or 100 bytes. Past 0x28 bytes this
+ * writes on through the A4 (_bring_up_two 0x3080, _land_checksum,
+ * _use_modem, _login, ... up to 0x30bc) exactly as the original does. */
+/* _message[index] as the 68000 writes it: the words it runs into
+ * (_bring_up_two, _land_checksum, _use_modem 0x3080..0x3085, _new_map
+ * 0x309a) are host words in the port's A4, so the byte goes to its
+ * big-endian half; everything else there is bytes. */
+static void core_message_set(int index, int byte)
+{
+    int disp = 0x3058 + index;
+    if ((disp >= 0x3080 && disp < 0x3086) || disp == 0x309a || disp == 0x309b) {
+        uint16_t value = (uint16_t)A4_WORD(disp & ~1);
+        value = disp & 1 ? (uint16_t)((value & 0xff00) | (byte & 0xff)) : (uint16_t)((value & 0xff) | (byte & 0xff) << 8);
+        A4_WORD(disp & ~1) = (int16_t)value;
+    } else core_message[index] = (char)byte;
+}
 static void core_msg_in_step(void)
 {
     while (!core_msg.done) {
@@ -643,11 +668,9 @@ static void core_msg_in_step(void)
             core_serial_message(CORE_G_ABORT);
             return;
         }
+        core_message_set(core_msg.received, byte);
         if (byte == 'e') { core_msg.done = 1; break; }
-        if (core_msg.received < CORE_MESSAGE_KEEP - 1) {
-            core_message[core_msg.received] = (char)byte;
-            core_message[core_msg.received + 1] = 0;
-        }
+        core_message_set(core_msg.received + 1, 0);
         if (++core_msg.received == 0x64) core_msg.done = 1;
     }
     /* enter_4BC2A asm:18550-18573: nothing received closes at once. */
@@ -671,7 +694,15 @@ static void core_draw_msg(void)
     core_msg_layout(1);
     const char *title = core_g_text[core_req.kind == CORE_REQ_MSG_OUT ? 0 : not_player + 1];
     amiga_text(game_pixels, 0xa8 - (int)strlen(title) * 8 / 2, 0x4c, title);
-    if (core_req.kind == CORE_REQ_MSG_IN) { amiga_text(game_pixels, 0x30, 0x64, core_message); return; }
+    if (core_req.kind == CORE_REQ_MSG_IN) {
+        /* asm:18530-18544: each byte drawn at 0x30+8i as it arrives (the
+         * 'e' is stored but not drawn). */
+        for (int k = 0; k < core_msg.received; ++k) {
+            char one[2] = {core_message[k], 0};
+            amiga_text(game_pixels, 0x30 + k * 8, 0x64, one);
+        }
+        return;
+    }
     char row[CORE_MESSAGE_BOXES + 1];
     for (int k = 0; k < CORE_MESSAGE_BOXES; ++k) row[k] = k < core_msg.length ? core_message[k] : (char)0x82;
     row[CORE_MESSAGE_BOXES] = 0;
@@ -681,7 +712,14 @@ static void core_draw_msg(void)
 
 /* ---- _two_players asm:11265-11899 and _try_serial asm:11903-12102 ------- */
 
-static struct { int resync, origin, side, this_land, message; } core_two;
+static struct {
+    int resync, origin, side, this_land, message;
+    /* _get_name on SEND LOGIN (_login, 0x11) or BAUD RATE (-37(A5), 6). */
+    int field, cursor, blink, button;
+    char baud_text[8];
+    /* The SEND LOGIN loop: index into _login, VBIs still to wait, phase. */
+    int sending, send_index, send_wait, send_phase;
+} core_two;
 static int core_cli_side = -1;
 static uint8_t core_two_continue[46];
 static uint8_t *core_two_button(void) { return core_two.resync ? core_two_continue : core_end_cancel; }
@@ -694,7 +732,9 @@ static void core_two_layout(int draw)
 }
 static void core_two_open(int resync, int origin)
 {
+    core_serial_replug();
     core_two.resync = resync; core_two.origin = origin; core_two.message = 0;
+    core_two.field = core_two.sending = 0;
     core_two.this_land = 1;   /* -44(A5) = 1, USE THIS LANDSCAPE */
     core_two.side = core_cli_side >= 0 ? core_cli_side : player;
     core_cli_side = -1;
@@ -746,6 +786,7 @@ static void core_try_open(void)
     int16_t words[11] = {(int16_t)side, start_seed, game_mode, stats_rating(side), stats_power_mask(side),
                          stats_build_period(side), (int16_t)core_two.this_land, ground_in, paint_map, quick_io, land_checksum};
     for (int index = 0; index < 11; ++index) core_put_be16(s->out + index*2, words[index]);
+    core_serial_replug();
     core_serial_cancel = 0;
     core_req.kind = CORE_REQ_TRY; left_button = 2;
     core_try_layout(0); tempo = 0;
@@ -823,10 +864,114 @@ static void core_try_click(void)
     core_try_layout(0);
     if (core_check_cancel(core_end_cancel, NULL)) core_serial_cancel = 1;
 }
+/* ---- SEND LOGIN / BAUD RATE (LAB_4693E asm:11614-11658, LAB_469DC
+ * asm:11660-11704): _get_name (asm:10307-10500) on the row, then ------ */
+
+static char *core_two_field_text(void) { return core_two.field == 1 ? core_login : core_two.baud_text; }
+static int core_two_field_size(void) { return core_two.field == 1 ? 0x11 : 6; }
+/* _get_name entry (asm:10308-10340): from strlen, bytes <= 0x20 and those
+ * past the end become 0x82 boxes; text[size] = 0. */
+static void core_two_field_open(int field)
+{
+    core_two.field = field; core_two.blink = 0;
+    if (field == 2) snprintf(core_two.baud_text, sizeof core_two.baud_text, "%u", (unsigned)(uint16_t)baud_rate);
+    char *text = core_two_field_text();
+    int size = core_two_field_size(), end = 0;
+    core_two.cursor = (int)strnlen(text, 0x100);   /* the A4 always holds a 0 by then */
+    for (int index = 0; index < size; ++index) {
+        if (!text[index]) end = 1;
+        if ((uint8_t)text[index] <= 0x20 || end) text[index] = (char)0x82;
+    }
+    text[size] = 0;
+    left_button = 2;
+}
+/* _set_baud_rate asm:16955-16960: the rate into the _serial block
+ * (LAB_52C90, _serial+6), then ___set_serial for SERPER. A network link has
+ * no baud rate: ___set_serial is the host adapter's no-op. */
+static void _set_baud_rate(void)
+{
+    A4_WORD(0x98a2) = baud_rate;
+    ___set_serial();
+    POP_LOG_INFO("LAN: baud rate %u (no effect on a network link)", (unsigned)(uint16_t)baud_rate);
+}
+static void core_two_after_field(void);
+/* LAB_45ABA asm:10461-10488: the cursor box, then trailing boxes dropped. */
+static void core_two_field_done(void)
+{
+    char *text = core_two_field_text();
+    text[core_two.cursor] = (char)0x82;
+    for (int index = core_two_field_size() - 1; index >= 0 && (uint8_t)text[index] > 0x80; --index) text[index] = 0;
+    int field = core_two.field;
+    core_two.field = 0;
+    if (field == 2) {
+        /* asm:11673-11703: ___atoi, then the first _b_rates entry not above
+         * it; below 50 the loop ends at 16 and reads the word after the
+         * table (0x012c, asm:24156). */
+        static const int16_t rates[17] = {19200, 9600, 4800, 3600, 2400, 2000, 1800, 1200, 600, 300, 200, 150, 134, 110, 75, 50, 0x012c};
+        if (core_two.baud_text[0]) {
+            baud_rate = (int16_t)atoi(core_two.baud_text);
+            int index = 0;
+            while (index < 16 && baud_rate < rates[index]) ++index;
+            baud_rate = rates[index];
+            _set_baud_rate();
+        }
+    } else if (core_login[0]) {
+        /* asm:11631-11657: per byte _waittof, _write_serial, _waittof; then
+         * _waitfor(0x4b) and a carriage return. */
+        core_two.sending = 1; core_two.send_index = 0; core_two.send_phase = 0; core_two.send_wait = 1;
+        return;
+    }
+    core_two_after_field();
+}
+/* One vertical blank for the SEND LOGIN loop (_waittof/_waitfor). */
+static void core_serial_vblank(void)
+{
+    if (core_req.kind != CORE_REQ_TWO || !core_two.sending) return;
+    if (--core_two.send_wait > 0) return;
+    if (core_two.send_phase == 0) {
+        core_write_serial(core_login + core_two.send_index, 1);
+        core_two.send_phase = 1; core_two.send_wait = 1;
+    } else if (core_two.send_phase == 1) {
+        ++core_two.send_index;
+        if (core_login[core_two.send_index]) { core_two.send_phase = 0; core_two.send_wait = 1; }
+        else { core_two.send_phase = 2; core_two.send_wait = 0x4b; }
+    } else {
+        core_write_serial("\r", 1);   /* LAB_46C89 */
+        core_two.sending = 0;
+        core_two_after_field();
+    }
+}
+static void core_two_field_key(int key)
+{
+    char *text = core_two_field_text();
+    if (key >= 0x20 && key <= 0x7a) {
+        if (core_two.cursor >= core_two_field_size() - 1) return;
+        text[core_two.cursor] = (char)0x82;
+        text[core_two.cursor++] = (char)(key >= 'a' ? key - 0x20 : key);
+    } else if ((key == 8 || key == 0x7f) && core_two.cursor) text[core_two.cursor--] = (char)0x82;
+    else if (key == 13) { core_two.button = 0; core_two_field_done(); }
+}
+/* Keys while the requester is up: only _get_name reads them. */
+static void core_two_key(int key)
+{
+    if (core_req.kind == CORE_REQ_TWO && core_two.field && !core_two.sending) core_two_field_key(key);
+}
+
 /* The click loop LAB_46894..LAB_46C76: rows 1..7 by their own entry. */
 static void core_two_click(void)
 {
     core_two_layout(0);
+    if (core_two.sending) return;   /* the SEND LOGIN loop reads no input */
+    if (core_two.field) {
+        /* _get_name's _check_cancel (asm:10432-10446) with the requester's
+         * button: 1 ends the entry; the same click then reaches the
+         * _check_cancel at LAB_46C52 (left_button is still 0). */
+        if (core_check_cancel(core_two_button(), NULL) != 1) return;
+        core_two.button = 1;
+        core_two_field_done();
+        return;
+    }
+    core_two.message = 0;   /* -40 is cleared after each pass (asm:11555) */
     int row = 1;
     for (; row < 8; ++row) {
         const uint8_t *entry = core_serial_entry(row);
@@ -834,20 +979,28 @@ static void core_two_click(void)
         if (mousex >= x && mousex <= x + core_rec_w(entry,4) && mousey >= y && mousey <= y + 8) break;
     }
     switch (row) {
-    case 1: if (use_modem) POP_LOG_INFO("LAN: SEND LOGIN has no modem on a network link"); break;
-    case 2: POP_LOG_INFO("LAN: BAUD RATE does not apply to a network link"); break;
-    case 3: use_modem = !use_modem; core_two.message = 0; break;
+    case 1: if (use_modem) { core_two_field_open(1); return; } break;
+    case 2: core_two_field_open(2); return;
+    case 3: use_modem = !use_modem; break;
     case 4: if (use_modem) quick_io = !quick_io; break;
     case 5: core_two.side = !core_two.side; break;
     case 6:
         if (core_two.this_land) { core_file_open(0); core_file_origin = CORE_FILE_FROM_TWO; return; }
-        core_two.this_land = 1; core_two.message = 0;
+        core_two.this_land = 1;
         break;
     case 7: core_try_open(); return;
     default: break;
     }
+    core_two.button = 1;
+    core_two_after_field();
+}
+/* LAB_46C52: the requester's button, CONTINUE connects (resync). */
+static void core_two_after_field(void)
+{
+    int check = core_two.button;
+    core_two.button = 0;
     left_button = 2;
-    if (core_check_cancel(core_two_button(), NULL) == 1) {
+    if (check && core_check_cancel(core_two_button(), NULL) == 1) {
         if (core_two.resync) { core_try_open(); return; }   /* CONTINUE connects */
         core_two_close(0);
     }
@@ -864,7 +1017,15 @@ static void core_draw_two(void)
     }
     char value[24];
     int column = core_rec_w(core_serial_entry(1),0) + 0x78;
-    snprintf(value, sizeof value, "%d", (int)(uint16_t)baud_rate);
+    if (core_two.field) {
+        /* _get_name's blink (asm:10341-10360): every size+20 passes the
+         * cursor byte swaps between 0x82 and 0x83. */
+        char *text = core_two_field_text();
+        if (!core_two.sending && !(core_two.blink++ % (core_two_field_size() + 20)))
+            text[core_two.cursor] = (char)((uint8_t)text[core_two.cursor] == 0x82 ? 0x83 : 0x82);
+    }
+    if (core_two.field == 2) snprintf(value, sizeof value, "%.6s", core_two.baud_text);
+    else snprintf(value, sizeof value, "%u", (unsigned)(uint16_t)baud_rate);
     amiga_text(game_pixels, column, core_rec_w(core_serial_entry(2),2) + 0x2e, value);
     if (use_modem) {
         snprintf(value, sizeof value, "%.17s", core_login);
@@ -893,7 +1054,8 @@ static void core_draw_try(void)
  * waits on the other side outside the tick. */
 static void core_serial_frame(void)
 {
-    if (!core_link) return;
+    /* Without any link TRY NUMBER still counts, as on an unplugged port. */
+    if (!core_link && core_req.kind != CORE_REQ_TRY) return;
     if (core_req.kind != CORE_REQ_TRY) core_serial_pump();   /* the try step reads for itself */
     if (core_req.kind == CORE_REQ_TRY) {
         int result = core_try_step();

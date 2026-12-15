@@ -786,8 +786,12 @@ encryption, so use it on a trusted local network.
 DATALINK/MODEM selects the checking mode as in the original: with MODEM ticked,
 FULL SERIAL CHECKING (5-byte packets with a checksum and acknowledge, the
 default) or NO SERIAL CHECKING (2-byte compressed commands, `_seed` checked
-every 16 turns) can be chosen; both sides must agree. BAUD RATE and SEND LOGIN
-have no meaning on a network link and do nothing.
+every 16 turns) can be chosen; both sides must agree. BAUD RATE opens the
+original entry field and rounds the value to the original rate table, but a
+network link has no baud rate (the SERPER write is a no-op). SEND LOGIN (only
+with MODEM) edits the login string and sends its bytes over the link exactly
+as the original does (one byte every two frames, then 75 frames and a CR); the
+other side's game treats them like any stray serial bytes.
 
 In the game: the message icon (lower right) opens SEND A MESSAGE; the other
 side sees MESSAGE FROM GOOD/EVIL and closes it with OK or Return. Changing
@@ -801,24 +805,60 @@ play (Space, 0-3, Q, V, F, K, A) post the same mailbox commands as the icons;
 R (restart) is disabled, use GAME OPTIONS so both restart.
 
 If the landscapes ever differ (`_seed` mismatch) both show INCOMPATABLE
-LANDSCAPE ERROR; if the other side quits or the connection drops, OTHER
-PLAYER HAS GONE OFF LINE, NOW IN ONE PLAYER. After OK the game continues
-alone, its pause toggled and the computer playing the other side, as the
-original's `_serial_message` does. A new connection needs a restart of both
-programs.
+LANDSCAPE ERROR. If the other player picks ONE PLAYER, this side reads OTHER
+PLAYER HAS GONE OFF LINE, NOW IN ONE PLAYER. If the connection itself drops,
+the game waits like the original on a pulled cable (it has no carrier
+detection): the WAITING requester appears and Shift+Esc aborts with SERIAL IO
+ABORTED. After OK the game continues alone, its pause toggled and the computer
+playing the other side, as the original's `_serial_message` does.
 
-Port differences: TCP instead of a serial port (no baud rate, no modem login);
-the TRY NUMBER loop polls once per frame instead of spinning; the receive ring
-(0x78 bytes in the A4) never overruns because unread bytes stay in the socket;
-a received message keeps at most 39 characters (the original's 100-byte loop
-can overwrite `_bring_up_two` and following A4 words); bytes after the 22-byte
-handshake packet are read only after it, so the original `_clear_serial`
-cannot drop the other side's first turn; CONQUEST is refused while connected
-(the world screen would leave the game-options exchange unanswered); after
-the "gone off line" or error notice the port closes the connection so the
-other side learns it at once (the original would block until Shift+Esc). The
-"waiting" requester is a port addition: the original shows nothing while it
-waits in `_read_serial`.
+Reconnecting needs no restart: as on the Amiga, pick GAME OPTIONS -> TWO
+PLAYERS again on both machines. If the connection was lost, the host listens
+again on its port and the joining side reconnects to the last address at that
+point. TWO PLAYERS during a running single game works as in the original: the
+handshake exchanges the 22-byte setup and, with USE THIS LANDSCAPE, both
+rebuild EVIL's landscape.
+
+Port differences (host adapter): TCP instead of a serial port; the TRY NUMBER
+loop polls once per frame (the original's pace is the serial byte time at the
+baud rate, which TCP does not have); the 0x78-byte receive ring never overruns
+because unread bytes wait in the socket (an overrun would depend on network
+timing); the 22-byte handshake is taken exactly from the line so the following
+`_clear_serial` cannot drop a first turn that TCP delivered early; in NO SERIAL
+CHECKING the three bytes after the command-15 word are zero (the original sends
+three bytes of its stack frame, an AmigaOS stack address). The "waiting"
+requester is a port addition.
+
+#### Two real PCs (needs manual verification by the user)
+
+Only one machine has been tested (loopback and its own LAN address,
+`make test-net`, selector `lan`). For two PCs:
+
+1. Both PCs: same build and the same extracted data (`POPULOUS_DATA_DIR`).
+2. Host PC: find its LAN address (`ip -4 addr` on Linux, `ipconfig` on
+   Windows) and start `./populous_init_port --host`.
+3. Allow incoming TCP 2611 on the host. Native Linux: e.g.
+   `sudo ufw allow 2611/tcp`. Windows: see below.
+4. Other PC: `./populous_init_port --join <host-LAN-ip>`, then on both pick a
+   different side and CONNECT ME.
+
+Host running inside WSL2 (NAT mode): other PCs cannot reach the WSL address
+directly. In an elevated PowerShell on Windows:
+
+```powershell
+wsl hostname -I                       # e.g. 172.25.120.147 (changes after WSL restarts)
+netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=2611 connectaddress=<WSL-ip> connectport=2611
+netsh advfirewall firewall add rule name="Populous 2611" dir=in action=allow protocol=TCP localport=2611
+netsh interface portproxy show v4tov4
+```
+
+The other PC then joins the Windows host's LAN address (`ipconfig`), not the
+WSL address. Re-run the `portproxy add` after the WSL address changes; remove
+with `netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0
+listenport=2611` and `netsh advfirewall firewall delete rule name="Populous
+2611"`. A joining side inside WSL2 needs nothing extra (outgoing connections
+work through NAT). With WSL mirrored networking the portproxy is not needed,
+only the firewall rule (and Hyper-V firewall settings if active).
 
 ### macOS (Apple Silicon and Intel)
 

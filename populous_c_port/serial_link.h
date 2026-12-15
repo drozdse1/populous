@@ -24,12 +24,26 @@ typedef struct SerialLink SerialLink;
 
 /* In-memory pair: what one writes the other reads. */
 int serial_link_mem_pair(SerialLink **a, SerialLink **b);
+/* Pulls the in-memory cable: both ends CLOSED, bytes in flight lost; the
+ * ends stay paired, so serial_link_reopen on both plugs it back in. */
+void serial_link_mem_unplug(SerialLink *link);
+/* A connected local stream pair (socketpair) that survives fork(); for tests
+ * of two game processes without a network. Not reopenable. */
+int serial_link_stream_pair(SerialLink **a, SerialLink **b);
 /* TCP host: listen on port (0 = any free port), accept one peer. */
 SerialLink *serial_link_tcp_host(uint16_t port, char *error, size_t error_size);
 /* TCP join: connect to host:port, retrying until the first connection. */
 SerialLink *serial_link_tcp_join(const char *host, uint16_t port, char *error, size_t error_size);
 
 SerialLinkState serial_link_poll(SerialLink *link);
+/* Plug a CLOSED line back in, as the Amiga's serial port stays usable after
+ * the other side went away: a host listens again on its port, a join
+ * reconnects (retrying) to the last address, a memory end opens once both
+ * ends are reopened. Returns 1 when the link is CONNECTING or OPEN. */
+int serial_link_reopen(SerialLink *link);
+/* Drop the connection as a lost line would (the peer sees CLOSED) but keep
+ * the link for serial_link_reopen. */
+void serial_link_hangup(SerialLink *link);
 SerialLinkState serial_link_state(const SerialLink *link);
 /* Queue bytes; returns count accepted (0 when not open). */
 size_t serial_link_write(SerialLink *link, const void *data, size_t size);

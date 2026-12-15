@@ -2353,7 +2353,7 @@ static void _animate(void)
         Uint32 now = SDL_GetTicks();
         int catch_up = 0;
         /* 50 Hz vertical blank sound interrupt (asm:19620-19672). */
-        while ((Sint32)(now-next_vbi) >= 0 && catch_up++ < 10) { core_vbi_audio(); core_lord_vblank(); next_vbi += 20; }
+        while ((Sint32)(now-next_vbi) >= 0 && catch_up++ < 10) { core_vbi_audio(); core_lord_vblank(); core_serial_vblank(); next_vbi += 20; }
         if ((Sint32)(now-next_vbi) >= 0) next_vbi = now+20;
         catch_up = 0;
         while ((Sint32)(now-next_tick) >= 0 && catch_up++ < 5) {

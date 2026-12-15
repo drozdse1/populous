@@ -173,7 +173,8 @@ test-audio-sanitize: tests/test_audio_sanitize
 test: test-audio
 test-sanitize: test-audio-sanitize
 
-# Two-player link: channel, original serial protocol, two processes over 127.0.0.1.
+# Two-player link: channel, original serial protocol, two processes over 127.0.0.1,
+# TWO PLAYERS from running single games, reconnect, and this machine's LAN address.
 .PHONY: test-net test-net-sanitize
 NET_SOURCES = tests/test_net.c populous_init.c populous_prg.c sdl_lowlevel.c land_data.c level_data.c graphics.c audio.c title_music.c intro_data.c pop_log.c serial_link.c serial_link.h $(HEADERS) $(PRG_MODULES)
 NET_LINK = sdl_lowlevel.c land_data.c level_data.c graphics.c audio.c title_music.c intro_data.c pop_log.c serial_link.c
@@ -186,6 +187,9 @@ define net_checks
 	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) protocol
 	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) tcp-full
 	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) tcp-quick
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) rejoin
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) reconnect
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) lan
 endef
 test-net: tests/test_net
 	$(call net_checks,./tests/test_net)

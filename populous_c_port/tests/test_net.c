@@ -2,9 +2,11 @@
  * original serial protocol of modules/05_serial.c against a scripted other
  * side, and two processes playing over 127.0.0.1 with the same state. */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE   /* IFF_UP / IFF_LOOPBACK for the lan selector */
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <net/if.h>
 #include <assert.h>
 #include <signal.h>
 #include <stdio.h>
@@ -157,7 +159,11 @@ static void test_compress_and_ring(void)
     core_serial_detach();
     serial_link_close(peer);
     count = 0;
-    assert(core_read_serial(got, 1, &count, 1) == -1);   /* no cable */
+    /* No cable is only silence: _read_serial keeps waiting (asm:20080-20137). */
+    assert(core_read_serial(got, 1, &count, 1) == 0 && !count);
+    core_serial_cancel = 1;
+    assert(core_read_serial(got, 1, &count, 1) == -1);
+    core_serial_cancel = 0;
 }
 
 static void test_full_checking(void)
@@ -243,7 +249,10 @@ static void test_turn_exchange(void)
     assert(!peer_take(seen, 32));
     pause = 0;
     core_smsg_layout(0); click_button(core_end_ok);
-    assert(!core_req.kind && serial_off == 1 && pause == 1 && stats_build_mode(0) == 1 && !core_link);
+    /* The serial port stays (asm:11232-11261 only clears the ring). */
+    assert(!core_req.kind && serial_off == 1 && pause == 1 && stats_build_mode(0) == 1 && core_link);
+    assert(serial_link_state(core_link) == SERIAL_LINK_OPEN && !core_serial_count());
+    core_serial_detach();
     serial_link_close(peer);
 
     /* Full checking, _player 0: write_full then read_full; seed bytes match. */
@@ -260,12 +269,18 @@ static void test_turn_exchange(void)
     peer_send(reply, 5);
     assert(turn_until_done() == 1 && !core_req.kind);
     assert(other[0] == 14 && other[2] == 7 && peer_take(seen, 32) == 1 && seen[0] == '|');
-    /* The other side hangs up: "gone off line" instead of the abort text. */
+    /* The other side hangs up: like a pulled cable the wait goes on (no
+     * carrier detection in the original) until Shift+Esc aborts it. */
     memset(&core_turn, 0, sizeof core_turn); memset(&core_full, 0, sizeof core_full);
     serial_link_close(peer);
-    assert(turn_until_done() == 1 && core_req.kind == CORE_REQ_SMSG && core_smsg_text == CORE_G_GONE);
+    assert(turn_until_done() == CORE_SERIAL_PENDING && !core_req.kind);
+    assert(turn_until_done() == CORE_SERIAL_PENDING && !core_req.kind);
+    core_serial_cancel = 1;
+    assert(turn_until_done() == 1 && core_req.kind == CORE_REQ_SMSG && core_smsg_text == CORE_G_ABORT);
+    core_serial_cancel = 0;
     core_smsg_layout(0); click_button(core_end_ok);
-    assert(serial_off == 1 && pause == 1 && stats_build_mode(1) == 1 && !core_link);
+    assert(serial_off == 1 && pause == 1 && stats_build_mode(1) == 1 && core_link);
+    core_serial_detach();
     pause = 0;
 }
 
@@ -357,6 +372,230 @@ static void test_try_serial(void)
     core_serial_detach();
 }
 
+/* ---- Item P3: replug, SEND LOGIN, BAUD RATE, message, CONQUEST ---------- */
+
+static void click_two_row(int row)
+{
+    mousex = (int16_t)(core_rec_w(core_serial_entry(row),0) + 0x22); mousey = (int16_t)(core_rec_w(core_serial_entry(row),2) + 0x30);
+    core_requester_click();
+}
+static void click_game_row(int row)
+{
+    mousex = (int16_t)(core_rec_w(core_game_entry(row),0) + 17); mousey = (int16_t)(core_rec_w(core_game_entry(row),2) + 17);
+    core_requester_click();
+}
+/* The scripted other side answers TRY NUMBER as EVIL, this landscape. */
+static void script_connect_as_evil(int16_t start)
+{
+    uint8_t seen[64], answer[22] = {0};
+    int16_t words[11] = {1, start, 9, 3, 0x1ff, 6, 1, 0, 0, 0, 0};
+    for (int index = 0; index < 11; ++index) core_put_be16(answer + index*2, words[index]);
+    core_serial_frame();
+    peer_send("z", 1); peer_send(answer, 22);
+    for (int pass = 0; pass < 4 && core_req.kind; ++pass) core_serial_frame();
+    assert(!core_req.kind && !serial_off && player == 0);
+    while (peer_take(seen, 64)) {}
+}
+/* One full-checking turn as _player 0 against the scripted side. */
+static void script_full_turn(void)
+{
+    uint8_t seen[32], reply[5] = {0, 0, 0, (uint8_t)seed, 0};
+    reply[4] = reply[3];
+    memset(&core_turn, 0, sizeof core_turn); memset(&core_full, 0, sizeof core_full);
+    assert(turn_until_done() == CORE_SERIAL_PENDING && peer_take(seen, 32) == 5);
+    peer_send("|", 1); peer_send(reply, 5);
+    assert(turn_until_done() == 1 && !core_req.kind);
+    assert(peer_take(seen, 32) == 1 && seen[0] == '|');
+}
+
+/* After a lost line the original reuses its serial port on TWO PLAYERS
+ * (asm:13008-13031 -> _two_players(0) -> _try_serial 'r'); the in-memory
+ * cable is plugged back in at that point. */
+static void test_replug_memory(void)
+{
+    boot_custom();
+    attach_pair();
+    quick_io = 0; game_mode = 5;
+    core_two_open(0, CORE_TWO_FROM_CLI);
+    click_two_row(7);
+    script_connect_as_evil(4321);
+    script_full_turn();
+    serial_link_mem_unplug(peer);
+    assert(serial_link_state(core_link) == SERIAL_LINK_CLOSED && serial_link_state(peer) == SERIAL_LINK_CLOSED);
+    memset(&core_turn, 0, sizeof core_turn); memset(&core_full, 0, sizeof core_full);
+    for (int pass = 0; pass < 5; ++pass) assert(turn_until_done() == CORE_SERIAL_PENDING && !core_req.kind);
+    core_serial_cancel = 1;
+    assert(turn_until_done() == 1 && core_req.kind == CORE_REQ_SMSG && core_smsg_text == CORE_G_ABORT);
+    core_serial_cancel = 0;
+    core_smsg_layout(0); click_button(core_end_ok);
+    assert(serial_off == 1 && core_link && serial_link_state(core_link) == SERIAL_LINK_CLOSED);
+    /* GAME OPTIONS -> TWO PLAYERS plugs the line back in. */
+    core_game_options_open();
+    click_game_row(2);
+    assert(core_req.kind == CORE_REQ_TWO && serial_link_state(core_link) == SERIAL_LINK_CONNECTING);
+    assert(serial_link_reopen(peer) && serial_link_state(core_link) == SERIAL_LINK_OPEN && serial_link_state(peer) == SERIAL_LINK_OPEN);
+    click_two_row(7);
+    assert(core_req.kind == CORE_REQ_TRY);
+    script_connect_as_evil(999);
+    assert(start_seed == 999);
+    script_full_turn();
+    core_serial_detach();
+    serial_link_close(peer);
+}
+
+/* SEND LOGIN (LAB_4693E asm:11614-11658) with DATALINK -> MODEM: _get_name
+ * on _login, then each byte between two _waittof, _waitfor(0x4b), CR. */
+static void test_send_login(void)
+{
+    boot_custom();
+    attach_pair();
+    uint8_t seen[64];
+    use_modem = 0; memset(core_login, 0, 20);
+    core_two_open(0, CORE_TWO_FROM_CLI);
+    click_two_row(1);   /* DATALINK: no _get_name */
+    assert(!core_two.field && core_req.kind == CORE_REQ_TWO);
+    click_two_row(3);
+    assert(use_modem == 1);
+    click_two_row(1);
+    assert(core_two.field == 1 && !core_two.cursor && (uint8_t)core_login[0] == 0x82 && !core_login[0x11]);
+    for (const char *key = "atdt5"; *key; ++key) core_two_key(*key);
+    core_two_key(8);
+    core_two_key('6');
+    core_two_key(13);
+    assert(!core_two.field && !strcmp(core_login, "ATDT6") && core_two.sending);
+    assert(!peer_take(seen, 64));
+    int written = 0, vblanks = 0;
+    while (core_two.sending) {
+        core_serial_vblank(); ++vblanks;
+        size_t got = peer_take(seen + written, (size_t)(64 - written));
+        if (got) { assert(got == 1 && (written < 5 ? vblanks == 2 * written + 1 : vblanks == 10 + 0x4b)); written += (int)got; }
+        assert(vblanks < 200);
+    }
+    /* 5 bytes at VBIs 1,3,5,7,9; the 'waittof' after the last, 0x4b more. */
+    assert(written == 6 && !memcmp(seen, "ATDT6\r", 6));
+    assert(vblanks == 10 + 0x4b);
+    assert(core_req.kind == CORE_REQ_TWO);
+    core_two_layout(0); click_button(core_end_cancel);
+    assert(!core_req.kind);
+    /* Ending the entry with the requester's button also acts on it. */
+    core_two_open(0, CORE_TWO_FROM_CLI);
+    click_two_row(1);
+    core_two_layout(0); click_button(core_end_cancel);
+    assert(core_two.sending && core_req.kind == CORE_REQ_TWO);
+    while (core_two.sending) core_serial_vblank();
+    assert(!core_req.kind);
+    while (peer_take(seen, 64)) {}
+    use_modem = 0;
+    core_serial_detach();
+    serial_link_close(peer);
+}
+
+/* BAUD RATE (LAB_469DC asm:11660-11704): _get_name on the shown value,
+ * ___atoi, rounded down to _b_rates; below 50 the word after the table. */
+static void test_baud_rate(void)
+{
+    boot_custom();
+    baud_rate = 0x2580;
+    core_two_open(0, CORE_TWO_FROM_CLI);
+    static const struct { const char *typed; int16_t rate; } cases[] = {
+        {"5000", 4800}, {"19200", 19200}, {"30000", 19200}, {"1201", 1200}, {"76", 75}, {"49", 300}, {"0", 300}};
+    for (size_t index = 0; index < sizeof cases / sizeof *cases; ++index) {
+        click_two_row(2);
+        assert(core_two.field == 2);
+        for (int erase = 0; erase < 6; ++erase) core_two_key(8);
+        for (const char *key = cases[index].typed; *key; ++key) core_two_key(*key);
+        core_two_key(13);
+        assert(baud_rate == cases[index].rate && A4_WORD(0x98a2) == cases[index].rate);
+    }
+    /* An emptied entry leaves the rate. */
+    click_two_row(2);
+    for (int erase = 0; erase < 6; ++erase) core_two_key(8);
+    core_two_key(13);
+    assert(baud_rate == 300);
+    /* Six boxes: five digits at most. */
+    click_two_row(2);
+    for (int erase = 0; erase < 6; ++erase) core_two_key(8);
+    for (const char *key = "1234567"; *key; ++key) core_two_key(*key);
+    core_two_key(13);
+    assert(baud_rate == 9600);
+    core_two_layout(0); click_button(core_end_cancel);
+    assert(!core_req.kind);
+}
+
+/* y=2 receive (asm:18504-18548): up to 100 bytes into _message, which runs
+ * on through the A4 past 0x28 bytes (_bring_up_two at 0x3080 ...). */
+static void test_long_message(void)
+{
+    boot_custom();
+    attach_pair();
+    bring_up_two = 0; land_checksum = 0x1111;
+    uint8_t line[100];
+    for (int index = 0; index < 100; ++index) line[index] = (uint8_t)('A' + index % 26);
+    core_msg_in_open();
+    peer_send(line, 100);
+    core_serial_frame();
+    assert(core_msg.done && core_msg.received == 100);
+    /* Bytes stay bytes; the words in the way take them big-endian. */
+    assert(!memcmp(core_message, line, 40) && !memcmp(core_login, line + 46, 20) && !memcmp(core_message + 68, line + 68, 32));
+    assert(!core_message[100] && use_modem == (int16_t)(line[44] << 8 | line[45]));
+    assert(options_new_map == (int16_t)(line[66] << 8 | line[67]));
+    assert(bring_up_two == (int16_t)(line[40] << 8 | line[41]) && land_checksum == (int16_t)(line[42] << 8 | line[43]));
+    core_msg_key(13);
+    assert(!core_req.kind && !core_message[0] && core_message[1] == line[1]);
+    /* Shorter: stops at 'e', which stays in _message. */
+    core_msg_in_open();
+    peer_send("HIe", 3);
+    core_serial_frame();
+    /* Nothing clears the byte after the 'e': it is the earlier line's. */
+    assert(core_msg.done && core_msg.received == 2 && !memcmp(core_message, "HIe", 3) && core_message[3] == (char)line[3]);
+    core_msg_key(13);
+    bring_up_two = 0; use_modem = 0; options_new_map = 0; memset(core_login, 0, 20);
+    core_serial_detach();
+    serial_link_close(peer);
+}
+
+/* CONQUEST (LAB_47CBA asm:13225-13239) needs _serial_off: with the link up
+ * it does nothing; after ONE PLAYER in the same requester it opens the
+ * world screen, and the y=8 packet still goes out (asm:18734-18753). */
+static void test_conquest_with_link(void)
+{
+    boot_custom();
+    attach_pair();
+    serial_off = 0; player = 0; not_player = 1;
+    uint8_t seen[64];
+    assert(core_serial_do_action(player, 0, 8) == 2 && core_req.kind == CORE_REQ_GAME);
+    click_game_row(9);
+    assert(core_req.kind == CORE_REQ_GAME && (uint8_t)core_rec_text(core_game_entry(9))[0] == 0x80);
+    click_game_row(1);   /* ONE PLAYER */
+    assert(serial_off == 1);
+    click_game_row(9);
+    assert(core_req.kind == CORE_REQ_WORLD);
+    strcpy(core_message, "77");   /* a number: custom landscape 77 */
+    core_world_evaluate();
+    assert(peer_take(seen, 64) == 12 && seen[2] == 1 && seen[7] == 1);
+    assert(in_conquest == -1 && start_seed == 77);
+    core_serial_detach();
+    serial_link_close(peer);
+}
+
+/* TRY NUMBER counts with no link at all; the message line of _two_players
+ * is gone after the next click (-40 cleared, asm:11555). */
+static void test_try_without_link(void)
+{
+    boot_custom();
+    core_serial_attach(NULL);
+    core_two_open(0, CORE_TWO_FROM_CLI);
+    click_two_row(7);
+    for (int pass = 0; pass < 5; ++pass) core_serial_frame();
+    assert(core_req.kind == CORE_REQ_TRY && core_try.count == 5);
+    core_try_layout(0); click_button(core_end_cancel);
+    core_serial_frame();
+    assert(core_req.kind == CORE_REQ_TWO && core_two.message == 99);
+    click_two_row(5);
+    assert(core_two.message == 0 && core_two.side == 1);
+    core_two_layout(0); click_button(core_end_cancel);
+}
+
 /* ---- Two processes over 127.0.0.1 ---------------------------------------- */
 
 typedef struct { uint64_t hash; int16_t turn; int message_ok, notice_ok; } SideReport;
@@ -410,7 +649,8 @@ static void play_side(int host, SerialLink *link, int quick, SideReport *report)
             for (const char *key = "hello lan"; *key; ++key) core_msg_key(*key);
             core_msg_key(13);
         } else if (core_req.kind == CORE_REQ_MSG_IN && core_msg.done) {
-            report->message_ok = !strcmp(core_message, "HELLO LAN");
+            /* asm:18504-18548 stores the 'e' too and clears the byte after it. */
+            report->message_ok = core_msg.received == 9 && !memcmp(core_message, "HELLO LANe", 11);
             core_msg_key(13);
         } else if (core_req.kind == CORE_REQ_OPTIONS) {
             /* Toggle CAN USE SWAMP for the own side, then OK. */
@@ -462,16 +702,249 @@ static void test_two_processes(int quick)
            (unsigned long long)mine.hash, (unsigned long long)theirs.hash);
     assert(mine.turn == theirs.turn && mine.hash == theirs.hash);
     assert(theirs.message_ok && mine.notice_ok);
-    /* The other process is gone: the next exchange says so and drops to one player. */
+    /* The other process is gone: the next exchange waits like a pulled
+     * cable; Shift+Esc aborts it and drops to one player. */
     uint64_t deadline = test_ms() + 4000;
+    while (serial_link_state(core_link) != SERIAL_LINK_CLOSED || !core_turn_pending) {
+        assert(test_ms() < deadline); core_serial_frame(); game_tick(); tiny_sleep();
+    }
+    for (int pass = 0; pass < 20; ++pass) { core_serial_frame(); game_tick(); }
+    assert(core_turn_pending && core_req.kind != CORE_REQ_SMSG);
+    core_serial_cancel = 1;
     while (core_req.kind != CORE_REQ_SMSG) { assert(test_ms() < deadline); core_serial_frame(); game_tick(); tiny_sleep(); }
-    assert(core_smsg_text == CORE_G_GONE);
+    assert(core_smsg_text == CORE_G_ABORT);
     core_smsg_layout(0); click_button(core_end_ok);
-    assert(serial_off == 1 && pause == 1 && stats_build_mode(not_player) == 1 && !core_link);
+    assert(serial_off == 1 && pause == 1 && stats_build_mode(not_player) == 1 && core_link);
+    core_serial_detach();
     int16_t turn = game_turn;
     game_tick();
     assert(game_turn == turn);   /* single play, paused */
     alarm(0);
+}
+
+/* ---- TWO PLAYERS from two different running single games -------------- */
+
+/* Run one side: a single game of its own, then GAME OPTIONS -> TWO PLAYERS
+ * (asm:13008-13031, _two_players(0)), CONNECT ME; the whole A4 right after
+ * the connection and the state hash after REJOIN_TURNS linked turns go to
+ * the parent. */
+#define REJOIN_TURNS 80
+typedef struct { uint64_t hash; int16_t turn; uint8_t a4[sizeof prg_a4_area]; } RejoinReport;
+static void rejoin_side(int good, SerialLink *link, RejoinReport *report)
+{
+    alarm(20);
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    core_custom_live = 0;
+    /* Different landscapes, terrain, options and play time on each side. */
+    core_land = good ? (CustomLand){0, 1, 0} : (CustomLand){300, 1, 2};
+    assert(game_reset_start((StartSelection){START_CUSTOM, 0}));
+    if (good) { stats_power_mask(0) ^= 0x40; game_mode = 3; }
+    else { stats_rating(0) = 7; stats_build_period(1) = 4; paint_map = 0; }
+    for (int tick = 0; tick < (good ? 200 : 450); ++tick) game_tick();
+    assert(serial_off == 1 && game_turn > 0);
+    core_serial_attach(link);
+    core_game_options_open();
+    click_game_row(2);
+    assert(core_req.kind == CORE_REQ_TWO && core_two.origin == CORE_TWO_FROM_OPTIONS && !core_two.resync);
+    if (!good) click_two_row(5);   /* I AM EVIL */
+    click_two_row(7);
+    uint64_t deadline = test_ms() + 8000;
+    while (core_req.kind) { core_serial_frame(); assert(test_ms() < deadline); tiny_sleep(); }
+    assert(!serial_off && player == (good ? 0 : 1) && !game_turn);
+    memcpy(report->a4, prg_a4_area, sizeof prg_a4_area);
+    while (game_turn < REJOIN_TURNS || core_turn_pending || core_consume_next >= 0) {
+        assert(test_ms() < deadline && !core_req.kind);
+        core_serial_frame();
+        int before = game_turn;
+        game_tick();
+        if (game_turn == before) tiny_sleep();
+        if (game_turn >= REJOIN_TURNS && !core_turn_pending && core_consume_next < 0) break;
+    }
+    report->hash = state_hash();
+    report->turn = game_turn;
+}
+static int write_all(int fd, const void *data, size_t size)
+{
+    const uint8_t *bytes = data;
+    while (size) { ssize_t done = write(fd, bytes, size); if (done <= 0) return 0; bytes += done; size -= (size_t)done; }
+    return 1;
+}
+static int read_all(int fd, void *data, size_t size)
+{
+    uint8_t *bytes = data;
+    while (size) { ssize_t done = read(fd, bytes, size); if (done <= 0) return 0; bytes += done; size -= (size_t)done; }
+    return 1;
+}
+static void test_rejoin_running(void)
+{
+    SerialLink *good, *evil;
+    assert(serial_link_stream_pair(&good, &evil));
+    int channel[2];
+    assert(!pipe(channel));
+    fflush(stdout);
+    pid_t child = fork();
+    assert(child >= 0);
+    static RejoinReport mine, theirs;
+    if (!child) {
+        close(channel[0]); serial_link_close(good);
+        rejoin_side(0, evil, &theirs);
+        assert(write_all(channel[1], &theirs, sizeof theirs));
+        _exit(0);
+    }
+    close(channel[1]); serial_link_close(evil);
+    rejoin_side(1, good, &mine);
+    assert(read_all(channel[0], &theirs, sizeof theirs));
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    /* Right after CONNECT: every A4 byte the same, except the side words. */
+    int differ = 0;
+    for (int at = 0; at < (int)sizeof prg_a4_area; ++at) {
+        if (mine.a4[at] == theirs.a4[at]) continue;
+        int disp = (int16_t)(at - 32768);
+        ++differ;
+        if (differ <= 40) printf("rejoin: A4 %+d (0x%04x) good %02x evil %02x\n", disp, (unsigned)(uint16_t)disp, mine.a4[at], theirs.a4[at]);
+    }
+    printf("rejoin: %d differing A4 bytes after connect; %d turns, hash %016llx / %016llx\n", differ, mine.turn,
+           (unsigned long long)mine.hash, (unsigned long long)theirs.hash);
+    assert(mine.turn == theirs.turn && mine.hash == theirs.hash);
+    alarm(0);
+}
+
+/* ---- Reconnect without a restart over real TCP ------------------------- */
+
+typedef struct { uint64_t hash[3]; int16_t turn[3]; int gone_seen; } ReconnectReport;
+static uint64_t reconnect_deadline;
+/* TWO PLAYERS from the CLI start or from GAME OPTIONS, then CONNECT ME. */
+static void reconnect_connect(int host, int from_options)
+{
+    if (from_options) { core_game_options_open(); click_game_row(2); }
+    else { core_cli_side = host ? 0 : 1; core_two_open(0, CORE_TWO_FROM_CLI); }
+    assert(core_req.kind == CORE_REQ_TWO && core_two.side == (host ? 0 : 1));
+    click_two_row(7);
+    while (core_req.kind) { core_serial_frame(); assert(test_ms() < reconnect_deadline); tiny_sleep(); }
+    assert(!serial_off && player == (host ? 0 : 1) && !game_turn && !pause);
+}
+/* Linked turns up to `turns`; notices are confirmed; a dead line is
+ * aborted with Shift+Esc as a player would. Returns when single again
+ * (serial_off) or at `turns`. */
+static void reconnect_play(int turns, ReconnectReport *report)
+{
+    for (;;) {
+        assert(test_ms() < reconnect_deadline);
+        core_serial_frame();
+        if (core_req.kind == CORE_REQ_NOTICE) {
+            if (core_notice_queue[0] == core_g_text[CORE_G_GONE]) report->gone_seen = 1;
+            core_notice_layout(0); click_button(core_end_ok);
+        } else if (core_req.kind == CORE_REQ_SMSG) {
+            assert(core_smsg_text == CORE_G_ABORT);
+            core_smsg_layout(0); click_button(core_end_ok);
+            assert(serial_off == 1 && core_link);
+            return;
+        }
+        if (core_turn_pending && serial_link_state(core_link) == SERIAL_LINK_CLOSED) core_serial_cancel = 1;
+        if (serial_off && !core_req.kind && !core_turn_pending && core_consume_next < 0) return;
+        int before = game_turn;
+        game_tick();
+        if (game_turn == before) tiny_sleep();
+        if (game_turn >= turns && !core_turn_pending && core_consume_next < 0 && !core_req.kind) return;
+    }
+}
+static void reconnect_side(int host, SerialLink *link, ReconnectReport *report)
+{
+    alarm(40);
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    memset(report, 0, sizeof *report);
+    boot_custom();
+    core_serial_attach(link);
+    reconnect_deadline = test_ms() + 30000;
+    /* 1: connect, 40 turns, then the host's line drops. */
+    reconnect_connect(host, 0);
+    reconnect_play(40, report);
+    assert(game_turn == 40 && !serial_off);
+    if (host) serial_link_hangup(core_link);
+    reconnect_play(0x7fff, report);
+    assert(serial_off == 1 && serial_link_state(core_link) == SERIAL_LINK_CLOSED);
+    report->hash[0] = state_hash(); report->turn[0] = game_turn;
+    /* 2: GAME OPTIONS -> TWO PLAYERS reopens the line; 40 more turns. */
+    reconnect_connect(host, 1);
+    reconnect_play(40, report);
+    assert(game_turn == 40 && !serial_off);
+    report->hash[1] = state_hash(); report->turn[1] = game_turn;
+    /* 3: the host picks ONE PLAYER in GAME OPTIONS (y=8, asm:18729-18916):
+     * the other side reads "OTHER PLAYER HAS GONE OFF LINE"; both choose
+     * TWO PLAYERS again over the same, still open, line. */
+    if (host) {
+        while (!core_serial_can_post()) { core_serial_frame(); game_tick(); assert(test_ms() < reconnect_deadline); }
+        assert(core_serial_post(14, 0, 8));
+        while (core_req.kind != CORE_REQ_GAME) { core_serial_frame(); game_tick(); assert(test_ms() < reconnect_deadline); tiny_sleep(); }
+        click_game_row(1);
+        click_button(core_end_ok);
+        assert(serial_off == 1 && !core_req.kind);
+    }
+    reconnect_play(0x7fff, report);
+    assert(serial_off == 1 && serial_link_state(core_link) == SERIAL_LINK_OPEN);
+    reconnect_connect(host, 1);
+    reconnect_play(40, report);
+    assert(game_turn == 40 && !serial_off);
+    report->hash[2] = state_hash(); report->turn[2] = game_turn;
+}
+static void test_reconnect_tcp(const char *address)
+{
+    char error[128];
+    SerialLink *host = serial_link_tcp_host(0, error, sizeof error);
+    assert(host);
+    uint16_t port = serial_link_port(host);
+    int channel[2];
+    assert(!pipe(channel));
+    fflush(stdout);
+    uint64_t started = test_ms();
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        close(channel[0]);
+        serial_link_close(host);   /* the fork's copy of the listening socket would block the host's re-listen */
+        SerialLink *join = serial_link_tcp_join(address, port, error, sizeof error);
+        assert(join);
+        ReconnectReport report;
+        reconnect_side(0, join, &report);
+        assert(write_all(channel[1], &report, sizeof report));
+        _exit(0);
+    }
+    close(channel[1]);
+    ReconnectReport mine, theirs;
+    reconnect_side(1, host, &mine);
+    assert(read_all(channel[0], &theirs, sizeof theirs));
+    int status = 0;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    for (int phase = 1; phase < 3; ++phase) {
+        printf("reconnect %s phase %d: %d turns, hash %016llx / %016llx\n", address, phase + 1, mine.turn[phase],
+               (unsigned long long)mine.hash[phase], (unsigned long long)theirs.hash[phase]);
+        assert(mine.turn[phase] == theirs.turn[phase] && mine.hash[phase] == theirs.hash[phase]);
+    }
+    assert(theirs.gone_seen && !mine.gone_seen);
+    printf("reconnect %s: %llu ms\n", address, (unsigned long long)(test_ms() - started));
+    core_serial_detach();
+    alarm(0);
+}
+
+/* ---- A real LAN address --------------------------------------------- */
+
+#include <ifaddrs.h>
+#include <arpa/inet.h>
+/* The first up, non-loopback IPv4 address of this machine, or 0. */
+static int lan_address(char *text, size_t size)
+{
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list)) return 0;
+    int found = 0;
+    for (struct ifaddrs *entry = list; entry && !found; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET || !(entry->ifa_flags & IFF_UP) || (entry->ifa_flags & IFF_LOOPBACK)) continue;
+        const struct sockaddr_in *address = (const struct sockaddr_in *)entry->ifa_addr;
+        if ((ntohl(address->sin_addr.s_addr) >> 24) == 127) continue;
+        found = inet_ntop(AF_INET, &address->sin_addr, text, (socklen_t)size) != NULL;
+    }
+    freeifaddrs(list);
+    return found;
 }
 
 int main(int argc, char **argv)
@@ -482,10 +955,22 @@ int main(int argc, char **argv)
     } else if (argc == 2 && !strcmp(argv[1], "protocol")) {
         assert(SDL_Init(SDL_INIT_VIDEO) == 0);
         test_compress_and_ring(); test_full_checking(); test_turn_exchange(); test_serial_funny_order(); test_try_serial();
+        test_replug_memory(); test_send_login(); test_baud_rate(); test_long_message();
+        test_conquest_with_link(); test_try_without_link();
         SDL_Quit();
     } else if (argc == 2 && !strcmp(argv[1], "tcp-full")) test_two_processes(0);
     else if (argc == 2 && !strcmp(argv[1], "tcp-quick")) test_two_processes(1);
-    else { fprintf(stderr, "usage: test_net channel|protocol|tcp-full|tcp-quick\n"); return 2; }
+    else if (argc == 2 && !strcmp(argv[1], "rejoin")) test_rejoin_running();
+    else if (argc == 2 && !strcmp(argv[1], "reconnect")) test_reconnect_tcp("127.0.0.1");
+    else if (argc == 2 && !strcmp(argv[1], "lan")) {
+        /* Host and join over this machine's own LAN address: the socket path
+         * a second PC would use (not loopback). Two PCs stay a manual check. */
+        char address[64];
+        if (!lan_address(address, sizeof address)) { printf("net lan: SKIP (no non-loopback IPv4 address on this machine)\n"); return 0; }
+        printf("net lan: using %s\n", address);
+        test_reconnect_tcp(address);
+    }
+    else { fprintf(stderr, "usage: test_net channel|protocol|tcp-full|tcp-quick|rejoin|reconnect|lan\n"); return 2; }
     printf("net %s: PASS\n", argv[1]);
     return 0;
 }

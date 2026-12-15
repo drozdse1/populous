@@ -489,6 +489,12 @@ static void game_handle_event(const SDL_Event *event)
             else if (key >= 0 && key < 0x80) core_msg_key((int)key);
             return;
         }
+        /* _two_players' _get_name on SEND LOGIN / BAUD RATE. */
+        if (core_req.kind == CORE_REQ_TWO) {
+            if (key == SDLK_RETURN || key == SDLK_KP_ENTER) core_two_key(13);
+            else if (key >= 0 && key < 0x80) core_two_key((int)key);
+            return;
+        }
         if (core_req.kind || core_lord.shown) return;   /* the requester and lord loops read only the mouse */
         /* _end_game waits for the requester (asm:14370-14385): any other key. */
         if (core_end_shown && core_result) { if (!event->key.repeat) core_leave_end(); return; }
