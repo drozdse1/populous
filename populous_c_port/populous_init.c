@@ -713,7 +713,10 @@ static void launch_strip_text(int slot)
 }
 
 /* One pass of SUB_41C's loops. vblanks: the waits this pass makes (SUB_358
- * flips wait once; SUB_714 adds SUB_55E0, asm:724). */
+ * flips wait once; SUB_714 adds SUB_55E0, asm:724). Port simplification: the
+ * original polls race the VERTB-clearing music VBI LAB_2E9E, so its cadence is
+ * not deterministic; lower bounds are 2 (SUB_1186/SUB_E40) and 3 (SUB_714)
+ * frames per pass (README, Launcher and intro). */
 static int launch_step(void)
 {
     ++launch.frame;

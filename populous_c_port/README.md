@@ -1044,10 +1044,58 @@ loops from the next one. With the default timer the phases take 59, 58+48 and
 58 frames before the script.
 
 Timing notes and assumptions: the port waits one vblank per `SUB_358` and per
-`SUB_55E0`. The $7d00-byte background copy alone costs ~240000 cycles (more
-than a frame), and the VBI handler clears VERTB before the polls in
-`SUB_55E0`/`SUB_55BA` can see it, so the real cadence is not derivable from
-the listing; this is left open. `$fb` passes a 7th argument that is not
+`SUB_55E0`. The original's frame rate was checked statically and is **not
+deterministic**, so this simplification stays. Both waits poll INTREQR bit
+VERTB (`SUB_55BA` asm:3949, `SUB_55E0` asm:3959, which clears VERTB first). In
+the intro the installed level-3 handler is the music VBI `LAB_2E9E`
+(asm:2569, installed by `SUB_2C36` -> `LAB_2D5E` asm:1522/2499 with INTENA
+$c028). Nothing masks the interrupt and the handler clears VERTB in its third
+instruction. A poll therefore ends only if its `MOVE.W INTREQR,D0` read lands
+after Paula sets VERTB but before the CPU takes the interrupt at an
+instruction boundary. If it does, D0 keeps the bit, because the handler
+restores D0-D7. This is a race, not a "wait for the next vblank" pattern.
+The loop takes 34 cycles (MOVE.W abs.L 16, ANDI.W # 8, BEQ.W taken 10),
+about 36 with chip-bus alignment. The catch window is the read's offset in
+the MOVE plus Paula/68000 IPL latency, roughly 8..16 cycles. The loop's phase
+at each vblank depends on how long the previous music VBI took. A wait can
+therefore miss any number of frames. Only lower bounds follow:
+
+- Timings: Motorola M68000 User's Manual instruction execution times
+  (including effective-address times), on a stock A500 PAL at 7.09379 MHz.
+  The task assumed 141874 cycles per frame. A non-interlaced PAL frame of
+  313 lines x 227 colour clocks x 2 is 142102 cycles. Both lengths give the
+  same frame counts below.
+- DMA contention: the intro display is four lowres planes (`SUB_549A`
+  depth 4 at asm:1730, DIW $2c81-$f4c1 = 200 lines, DDF $38-$d0). Per the
+  Amiga Hardware Reference Manual's DMA slot chart, up to four lowres planes
+  use only odd slots, so bitplane DMA costs the CPU nothing (this was not
+  checked against hardware). The copper list (a few dozen MOVEs) and the
+  per-frame music VBI time are not counted.
+- `SUB_58CA` $7d00 copy (asm:4160): 8000 x MOVE.L (An)+,(An)+ 20 + DBF.
+  That is 7999 x 30 + 20 + 14 = 240004 cycles, more than one frame.
+- `SUB_19EE` CPU tile blit (asm:2024), per row: 834 + 20n cycles with shift
+  n = 1..15 (ROR.L 8+2n, AND/OR.W Dn,d16(An) 16 each), or 378 cycles
+  unshifted. A tile has up to 24 rows (fewer when clipped near y = 199, none
+  above y = 0), so up to 27216 cycles. `SUB_1C12` (asm:2200) draws 100
+  cells plus a second tile for each cell with an upper block. Its cost
+  ranges from ~0 (all blocks still above the screen) to ~5.5M cycles
+  (~39 frames) per pass, depending on the data.
+- `SUB_50B2`, `SUB_1802`, `SUB_1CBC`, `SUB_5026` and `SUB_3F92` were not
+  counted instruction by instruction. They only lengthen a pass.
+- Lower bounds per pass, assuming every race is won at the first possible
+  vblank: `SUB_1186`/`SUB_E40` (copy + draw + `SUB_358`) take at least 2
+  frames, versus 1 in the port. `SUB_714` takes at least 3 frames: the copy
+  outlasts one vblank, then `SUB_55E0` and `SUB_55BA` each need a fresh one.
+  This assumes the actors take less than a frame. The port uses 2. A pass
+  that also rebuilds the background (second copy) takes at least 5 frames.
+  There is no upper bound, because a lost race adds a whole frame.
+
+The port's intro therefore runs faster than the original by a factor of at
+least 1.5 (`SUB_714`) to 2 (`SUB_1186`/`SUB_E40`, much more in passes with
+many visible tiles). The true factor depends on the race probability, which
+the listing cannot give. The 224-frame `load.pic` timeout is a busy loop and
+is not affected. With 142102 cycles per frame it is 223.1 frames, so still
+the 224th frame. `$fb` passes a 7th argument that is not
 pushed (the high word of the caller's saved D4); the port takes 0. Sprite rows
 below line 199 (the original writes into the next plane) are clipped.
 
