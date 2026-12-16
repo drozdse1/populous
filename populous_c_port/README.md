@@ -631,11 +631,22 @@ original's `Open` failure simply skips the Read. When present it must be 1..13
 complete frames with a keep mask of equal length, otherwise loading fails. The
 supplied disk has only `spr_320.dat`.
 
-`POPULOUS_ASSET_DIR` names the export root, not `pixels/` or `graphics/`. If unset,
-make embeds the absolute local `binaries/populous-extracted` path; the executable
-can therefore start from the repo root or port directory. If `POPULOUS_DATA_DIR`
-is unset, it defaults to `<asset-root>/raw`. Explicit invalid settings never fall
-back. Rebuild after moving the repository, or set both paths explicitly:
+`POPULOUS_ASSET_DIR` names the export root, not `pixels/` or `graphics/`. The
+export root is chosen in this order (`asset_dir.h`, test `test_runtime asset-search`):
+
+1. `POPULOUS_ASSET_DIR`, used as given. An explicit invalid setting never falls back.
+2. Next to the executable (`SDL_GetBasePath`, i.e. `/proc/self/exe` on Linux):
+   `<exe-dir>`, `<exe-dir>/populous-extracted`,
+   `<exe-dir>/../binaries/populous-extracted` (checkout layout) and
+   `<exe-dir>/../share/populous` (install layout `bin/` + `share/populous/`).
+3. Relative to the working directory: `.`, `populous-extracted`,
+   `binaries/populous-extracted`, `../binaries/populous-extracted`.
+4. The absolute `binaries/populous-extracted` path make embeds at build time.
+
+Steps 2 and 3 accept a directory only if `raw/level.dat` and
+`pixels/load.pic.indices.u8` open. A moved or copied checkout therefore needs no
+rebuild and no variables. If `POPULOUS_DATA_DIR` is unset, it defaults to
+`<asset-root>/raw`. Both paths can still be set explicitly:
 
 ```sh
 POPULOUS_ASSET_DIR=/path/to/populous-extracted \
@@ -757,6 +768,58 @@ make -C populous_c_port test
 make -C populous_c_port test-sanitize
 ```
 
+### Fresh machine: bootstrap
+
+On a fresh Debian/Ubuntu/WSL2 checkout, from the repo root:
+
+```sh
+populous_c_port/scripts/bootstrap.sh --check     # verify only, print install command
+sudo apt-get update && sudo apt-get install -y build-essential make pkg-config libsdl2-dev python3
+populous_c_port/scripts/bootstrap.sh             # extract data if needed, build, make test
+populous_c_port/scripts/bootstrap.sh --sanitize  # additionally make test-sanitize
+```
+
+The script never installs packages or calls sudo; `--check` lists only what is
+missing. SDL2 is probed by compiling and linking a test program. If SDL2 is not
+installed system-wide, it sources `$POPULOUS_TOOLCHAIN_ENV` or
+`~/.local/share/populous-toolchain/env.sh` when present.
+
+Game data the user must supply: the original game disk as an uncompressed
+880 KiB OFS ADF at `binaries/populous.adf`. The local repository tracks it and
+its export only in a local commit (see "Local original data"); a clone of a
+published copy without them needs the ADF placed there. If
+`binaries/populous-extracted/` is then absent, the bootstrap runs
+
+```sh
+python3 populous_c_port/extract_assets.py binaries/populous.adf binaries/populous-extracted
+```
+
+(the output directory must not exist). The checked export files are `raw/`
+`level.dat land0..3 load.pic demo.pic qaz.pic lord.pic font.dat mouths.pic
+sprites0.dat spr_320.dat gmusic1 gwords popsam` and the matching
+`pixels/*.indices.u8`/`*.keep.u8`. A partial export is reported, not overwritten.
+
+Verified on 2026-12-16: `git clone` of the local repository into
+`/tmp/fresh-checkout`, `env -i HOME=$HOME PATH=/usr/bin:/bin
+populous_c_port/scripts/bootstrap.sh` built and passed `make test`. The clone was
+then moved to `/tmp/moved-checkout`; started from `/` without any
+`POPULOUS_*` variable, launcher and `--level 0` loaded all assets through the
+executable directory. A copy of the binary without nearby data reports the
+missing export.
+
+### Supported platforms
+
+| Platform | Status | Basis |
+| --- | --- | --- |
+| Linux x86-64 (Ubuntu 26.04 on WSL2, kernel 6.18), GCC 15.2, GNU Make 4.4.1, SDL2 2.32.10, Python 3.14 | Verified: build, `test`, `test-sanitize`, fresh clone | runs above; on the WSL `/mnt/c` (9p) mount `test-game-sanitize` exceeds its 20 s limit on unchanged HEAD as well (22 s vs 18-19 s on ext4) |
+| Other x86-64 glibc distributions, other GCC versions | Expected, untested | same POSIX/SDL2 paths |
+| Clang | Untested here (no clang installed) | `a4_state.h:24` accepts `__clang__`; `05_serial.c:29` uses `__attribute__((fallthrough))` |
+| macOS (Apple clang, Homebrew SDL2) | Untested | Makefile Darwin branch exists; no `timeout` by default (`gtimeout`) |
+| ARM64 Linux | Untested | no architecture-specific code found; the multiarch paths in the local `env.sh` are x86-64 only |
+| Native Windows / MSVC | Unsupported | `serial_link.c:8-16` uses BSD sockets/`poll` without a Winsock branch; `win_posix.h` only covers the asset loaders and save requester; tests use `fork`/`waitpid`/`getifaddrs` (`tests/test_net.c`), `mkdtemp`/`setenv` (`tests/test_*.c`); Makefile requires GNU make (`define`, `$(call)`, `$(abspath)`) and a POSIX shell |
+| Big-endian hosts | Untested | the A4 store is host-endian (`a4_state.h:20`); big-endian views are composed explicitly (`modules/02_rules.c:17-22`), but never run on a big-endian machine |
+| Non-GCC/Clang/MSVC compilers | Unsupported | `a4_state.h:31-34` then lacks packed/may-alias accessors |
+
 ### Two players over a LAN
 
 The original's two-player serial game (null-modem cable between two Amigas)
@@ -872,8 +935,8 @@ POPULOUS_ASSET_DIR="$PWD/binaries/populous-extracted" ./populous_c_port/populous
 make -C populous_c_port test
 ```
 
-The asset path is baked in at build time as `../binaries/populous-extracted`
-relative to `populous_c_port/`; `POPULOUS_ASSET_DIR` overrides it at run time.
+The executable finds `../binaries/populous-extracted` from its own directory (see
+the asset search order above); `POPULOUS_ASSET_DIR` overrides it at run time.
 macOS ships GNU make 3.81, which is sufficient; `brew install make` provides
 `gmake` if needed. ASan/UBSan (`make test-sanitize`) work with Apple clang.
 
@@ -2089,8 +2152,10 @@ SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software ./populous_c_port/populous_init_p
 
 The environment script supplies tool, multiarch-header, linker, runtime-library
 and ALSA paths. Use it also before the opt-in original-data integration command.
-These user-local directories are not repository contents or a bootstrap installer:
-a fresh machine still needs the development dependencies listed above. A normal
+These user-local directories are not repository contents or an installer:
+a fresh machine needs the development dependencies listed above
+(`scripts/bootstrap.sh --check` prints the install command; it sources this
+env script automatically when SDL2 is not installed system-wide). A normal
 SDL2 installation does not need this environment script. Successful dummy-driver
 tests do not prove that WSLg forwards a visible window to the Windows desktop.
 

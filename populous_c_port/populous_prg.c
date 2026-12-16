@@ -40,6 +40,7 @@
 #ifndef POPULOUS_DEFAULT_ASSET_DIR
 #define POPULOUS_DEFAULT_ASSET_DIR "binaries/populous-extracted"
 #endif
+#include "asset_dir.h"
 #include "symbols_prg.h"
 #include "sdl_lowlevel.h"
 #include "a4_state.h"

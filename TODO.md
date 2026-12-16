@@ -53,16 +53,16 @@ Belege: `populous_c_port/README.md:11-46`,
 - [ ] **Pruefen:** Originale Aufrufketten verfolgen; Deklarationen und leere Legacy-Wrapper nicht als Implementierung zaehlen. Umgekehrt sind leere `_sculpt`-, `_mouse`- oder Sprite-Wrapper kein Beweis fuer fehlende Terrainbearbeitung, Eingabe oder Grafik.
 - [ ] **Teilweise:** Veraltete Stub-/Demo-Kommentare und widerspruechliche Statuspassagen in den READMEs mit dem aktiven Code abgleichen.
 - [ ] **Pruefen:** Referenzversion der bereitgestellten ADF und Abweichungen zum Disassemblat feststellen; erkannte Dateilaengen allein belegen keine genaue historische Release-Zuordnung.
-- [ ] **Teilweise:** Reproduzierbaren Build aus frischem Checkout absichern. Die lokale WSL-Entwicklungsumgebung ist jetzt persistent (GNU Make 4.4.1, SDL2 2.32.10), die README ersetzt veraltete `/tmp`-Befehle. Ein Bootstrap fuer frische Rechner und deren Verifikation fehlen noch.
-- [ ] **Teilweise:** Asset-Suche fuer verschobene Checkouts/installierte Builds festlegen; Umgebungsvariablen bleiben nutzbar, der einkompilierte absolute Pfad darf nicht die einzige verlaessliche Voreinstellung sein.
-- [ ] **Pruefen:** Unterstuetzte Plattformen festhalten. POSIX-Dateizugriffe, GCC-Attribute, GNU Make und `timeout` begrenzen derzeit die Portabilitaet. Native Windows-/MSVC-, macOS-, ARM- und Big-Endian-Unterstuetzung nicht ungeprueft zusagen.
+- [x] Reproduzierbarer Build aus frischem Checkout: `populous_c_port/scripts/bootstrap.sh` (`--check` prueft nur und nennt den exakten `apt-get`-Befehl; ohne Option ggf. Export aus `binaries/populous.adf`, Build, `make test`; `--sanitize`). Installiert nichts, kein sudo; nutzt die lokale Toolchain-`env.sh`, falls SDL2 systemweit fehlt. Verifiziert am 2026-12-16: `git clone` nach `/tmp/fresh-checkout`, `env -i` Bootstrap baut und besteht `make test`; danach verschoben nach `/tmp/moved-checkout`, dort `all test test-sanitize` gruen. Es fehlten keine generierten oder ungetrackten Dateien. Vom Nutzer zu liefern: nur ADF/Export, falls ein Klon sie nicht enthaelt (README "Fresh machine: bootstrap").
+- [x] Asset-Suche festgelegt (`populous_c_port/asset_dir.h`): `POPULOUS_ASSET_DIR` (unveraendert, ungueltig = kein Fallback) > neben der Executable (`SDL_GetBasePath`, unter Linux `/proc/self/exe`: `.`, `populous-extracted`, `../binaries/populous-extracted`, `../share/populous`) > relativ zum Arbeitsverzeichnis > einkompilierter Pfad. `POPULOUS_DATA_DIR` ueberschreibt weiter nur `<assets>/raw`. Test: `test_runtime asset-search` (Temp-Baeume fuer jede Stufe, Reihenfolge, echter Export ueber das Checkout-Layout). Verschobener Klon startet ohne Variablen von `/` aus Launcher und `--level 0`; Installationslayout `bin/`+`share/populous` ebenso.
+- [x] Unterstuetzte Plattformen festgehalten (README "Supported platforms"): verifiziert nur Linux x86-64 (Ubuntu 26.04/WSL2), GCC 15.2, GNU Make 4.4.1, SDL2 2.32.10, Python 3.14. Clang (hier nicht installiert), macOS, ARM64 und Big-Endian sind ungeprueft; native Windows/MSVC ist nicht unterstuetzt (BSD-Sockets ohne Winsock in `serial_link.c`, `fork`/`waitpid`/`getifaddrs`/`mkdtemp` in Tests, GNU-Make-Makefile). Hinweis: auf `/mnt/c` (WSL-9p) ueberschreitet `test-game-sanitize` auch auf unveraendertem HEAD die 20 s (HEAD 22,0-22,3 s); auf ext4 (`/tmp`) 18-19 s.
 
 **Abnahme:** Ein frischer Checkout laesst sich auf einer benannten Zielumgebung
 bauen, testen und starten; das Routineninventar macht die verbleibende Arbeit
 nachvollziehbar. Plattformerweiterungen sind von Original-Spielparitaet getrennt.
 
 Belege: `populous_c_port/Makefile:1-35`,
-`populous_c_port/populous_prg.c` (Unity-Build-Huelle), `populous_c_port/modules/02_rules.c` (`game_reset_start`: Asset-/Datenpfade ueber `POPULOUS_ASSET_DIR`/`POPULOUS_DATA_DIR`, sonst `POPULOUS_DEFAULT_ASSET_DIR`),
+`populous_c_port/populous_prg.c` (Unity-Build-Huelle), `populous_c_port/asset_dir.h` (Asset-Suchreihenfolge), `populous_c_port/scripts/bootstrap.sh`,
 `populous_c_port/graphics.c:1-51`.
 
 ## P1 - Originalwelten und Leveldaten

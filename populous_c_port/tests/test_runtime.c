@@ -4,12 +4,15 @@
  * Run via `make test`. Each test_* function is self-contained and
  * aborts through assert() on the first mismatch.
  */
+#define _POSIX_C_SOURCE 200809L /* mkdtemp, chdir for asset-search */
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <SDL.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* Fault injection stays in this translation unit; SDL rendering remains real. */
 static int allocation_calls, fail_allocation, live_allocations;
@@ -770,8 +773,7 @@ static void test_buttons(void)
         {186, "                        #####   ##    #   ######    #######   #####   ##     ##"},
         {191, "                       #######   ###  #  ####  ##   # ###     ####     ##    ##"},
     };
-    const char *root = getenv("POPULOUS_ASSET_DIR");
-    if (!root) root = POPULOUS_DEFAULT_ASSET_DIR;
+    const char *root = asset_dir_resolve();
     char path[4160];
     snprintf(path, sizeof path, "%s/raw/load.pic", root);
     FILE *file = fopen(path, "rb");
@@ -830,6 +832,112 @@ static void test_cli(void)
     }
 }
 
+
+/* asset_dir.h search order on temp trees: env verbatim, beside the executable,
+ * relative to cwd, compiled default; then the real export via the checkout layout. */
+static void asset_touch(const char *root, const char *sub)
+{
+    char path[4200];
+    snprintf(path, sizeof path, "%s/%s", root, sub);
+    FILE *file = fopen(path, "wb");
+    assert(file && fclose(file) == 0);
+}
+static void asset_make_export(const char *root)
+{
+    char path[4200];
+    assert(mkdir(root, 0700) == 0 || access(root, F_OK) == 0);
+    snprintf(path, sizeof path, "%s/raw", root); assert(mkdir(path, 0700) == 0);
+    snprintf(path, sizeof path, "%s/pixels", root); assert(mkdir(path, 0700) == 0);
+    asset_touch(root, "raw/level.dat");
+    asset_touch(root, "pixels/load.pic.indices.u8");
+}
+static void asset_remove_export(const char *root)
+{
+    char path[4200];
+    snprintf(path, sizeof path, "%s/raw/level.dat", root); assert(unlink(path) == 0);
+    snprintf(path, sizeof path, "%s/pixels/load.pic.indices.u8", root); assert(unlink(path) == 0);
+    snprintf(path, sizeof path, "%s/raw", root); assert(rmdir(path) == 0);
+    snprintf(path, sizeof path, "%s/pixels", root); assert(rmdir(path) == 0);
+}
+static void test_asset_search(const char *argv0)
+{
+    char top[] = "/tmp/populous-asset-search-XXXXXX", exe[64], dir[128], out[4096], cwd[4096];
+    const char *fallback = "/populous-compiled-default";
+    assert(mkdtemp(top) && getcwd(cwd, sizeof cwd));
+    snprintf(exe, sizeof exe, "%s/bin", top);
+    assert(mkdir(exe, 0700) == 0);
+    char *saved_env = getenv("POPULOUS_ASSET_DIR") ? strdup(getenv("POPULOUS_ASSET_DIR")) : NULL;
+
+    /* 1. An explicit setting is used as given, even when invalid. */
+    assert(!setenv("POPULOUS_ASSET_DIR", "/nonexistent-populous-assets", 1));
+    assert(strcmp(asset_dir_resolve(), "/nonexistent-populous-assets") == 0);
+    assert(!unsetenv("POPULOUS_ASSET_DIR"));
+
+    /* 4. Nothing anywhere: the compiled default (cwd = the empty temp root). */
+    assert(chdir(top) == 0);
+    assert(asset_dir_search(exe, fallback, out, sizeof out) == fallback);
+    assert(asset_dir_search(NULL, fallback, out, sizeof out) == fallback);
+
+    /* 3. Relative to cwd, in order; cwd/. itself last-to-first. */
+    snprintf(dir, sizeof dir, "%s/binaries", top); assert(mkdir(dir, 0700) == 0);
+    snprintf(dir, sizeof dir, "%s/binaries/populous-extracted", top); asset_make_export(dir);
+    assert(strcmp(asset_dir_search(NULL, fallback, out, sizeof out), "binaries/populous-extracted") == 0);
+    assert(chdir(exe) == 0);
+    assert(strcmp(asset_dir_search(NULL, fallback, out, sizeof out), "../binaries/populous-extracted") == 0);
+    snprintf(dir, sizeof dir, "%s/populous-extracted", exe); asset_make_export(dir);
+    assert(strcmp(asset_dir_search(NULL, fallback, out, sizeof out), "populous-extracted") == 0);
+    asset_remove_export(dir); assert(rmdir(dir) == 0);
+    asset_make_export(exe);
+    assert(strcmp(asset_dir_search(NULL, fallback, out, sizeof out), ".") == 0);
+    asset_remove_export(exe);
+
+    /* 2. Beside the executable wins over cwd; checkout and install layouts. */
+    assert(chdir(top) == 0); /* cwd still offers binaries/populous-extracted */
+    char expect[160];
+    snprintf(expect, sizeof expect, "%s/../binaries/populous-extracted", exe);
+    assert(strcmp(asset_dir_search(exe, fallback, out, sizeof out), expect) == 0);
+    snprintf(dir, sizeof dir, "%s/share", top); assert(mkdir(dir, 0700) == 0);
+    snprintf(dir, sizeof dir, "%s/share/populous", top); asset_make_export(dir);
+    snprintf(dir, sizeof dir, "%s/binaries/populous-extracted", top); asset_remove_export(dir);
+    snprintf(expect, sizeof expect, "%s/../share/populous", exe);
+    char slash[80];
+    snprintf(slash, sizeof slash, "%s/", exe); /* SDL_GetBasePath ends in '/' */
+    assert(strcmp(asset_dir_search(slash, fallback, out, sizeof out), expect) == 0);
+    snprintf(dir, sizeof dir, "%s/populous-extracted", exe); asset_make_export(dir);
+    snprintf(expect, sizeof expect, "%s/populous-extracted", exe);
+    assert(strcmp(asset_dir_search(slash, fallback, out, sizeof out), expect) == 0);
+    asset_make_export(exe);
+    assert(strcmp(asset_dir_search(slash, fallback, out, sizeof out), exe) == 0);
+
+    /* Clean up the temp tree. */
+    asset_remove_export(exe);
+    asset_remove_export(dir); assert(rmdir(dir) == 0);
+    snprintf(dir, sizeof dir, "%s/share/populous", top); asset_remove_export(dir); assert(rmdir(dir) == 0);
+    snprintf(dir, sizeof dir, "%s/share", top); assert(rmdir(dir) == 0);
+    snprintf(dir, sizeof dir, "%s/binaries/populous-extracted", top); assert(rmdir(dir) == 0);
+    snprintf(dir, sizeof dir, "%s/binaries", top); assert(rmdir(dir) == 0);
+    assert(rmdir(exe) == 0 && chdir(cwd) == 0 && rmdir(top) == 0);
+
+    /* Real export: the port directory as "executable directory" reaches
+     * ../binaries/populous-extracted from any cwd, and the launcher loads it. */
+    char port[4096];
+    if (argv0[0] == '/') snprintf(port, sizeof port, "%s", argv0);
+    else snprintf(port, sizeof port, "%.2000s/%.2000s", cwd, argv0);
+    char *cut = strrchr(port, '/');
+    assert(cut);
+    snprintf(cut, sizeof port - (size_t)(cut - port), "/..");
+    assert(chdir("/") == 0);
+    assert(asset_dir_search(port, NULL, out, sizeof out) == out && asset_dir_is_export(out));
+    assert(!setenv("POPULOUS_ASSET_DIR", out, 1));
+    assert(launch_load_assets());
+    launch_free_assets();
+    assert(chdir(cwd) == 0);
+    if (saved_env) assert(!setenv("POPULOUS_ASSET_DIR", saved_env, 1));
+    else assert(!unsetenv("POPULOUS_ASSET_DIR"));
+    free(saved_env);
+    assert(asset_dir_is_export(asset_dir_resolve()));
+}
+
 /* ========================================================================
  * Test runner (focused --flags first, then the full suite)
  * ======================================================================== */
@@ -854,6 +962,8 @@ int main(int argc, char **argv)
     }
     else if (strcmp(argv[1], "cli") == 0)
         test_cli();
+    else if (strcmp(argv[1], "asset-search") == 0)
+        test_asset_search(argv[0]);
     else if (strcmp(argv[1], "invalid-driver") == 0) {
         char *arguments[] = {"populous", NULL};
         assert(launcher_main(1, arguments) != 0);

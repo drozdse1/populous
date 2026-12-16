@@ -65,6 +65,7 @@ define runtime_checks
 	SDL_VIDEODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) buttons
 	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) $(1) cli
 	SDL_VIDEODRIVER=populous-invalid-driver $(call with_timeout,$(TEST_TIMEOUT)) $(1) invalid-driver
+	$(call with_timeout,$(TEST_TIMEOUT)) $(1) asset-search
 endef
 
 test-runtime: tests/test_runtime

@@ -665,8 +665,7 @@ static int core_load_game(const char *name)
         return 0;
     }
     /* ___load_ground(_ground_in,0), asm:17586-17589. */
-    const char *asset_directory = getenv("POPULOUS_ASSET_DIR");
-    if (!asset_directory) asset_directory = POPULOUS_DEFAULT_ASSET_DIR;
+    const char *asset_directory = asset_dir_resolve();
     char default_data[4096];
     if ((size_t)snprintf(default_data, sizeof default_data, "%s/raw", asset_directory) >= sizeof default_data) return 0;
     const char *directory = getenv("POPULOUS_DATA_DIR");
@@ -724,8 +723,7 @@ static int core_load_game(const char *name)
 static int core_ground_try(int terrain)
 {
     char error[256];
-    const char *asset_directory = getenv("POPULOUS_ASSET_DIR");
-    if (!asset_directory) asset_directory = POPULOUS_DEFAULT_ASSET_DIR;
+    const char *asset_directory = asset_dir_resolve();
     char default_data[4096];
     if ((size_t)snprintf(default_data, sizeof default_data, "%s/raw", asset_directory) >= sizeof default_data) return 0;
     const char *directory = getenv("POPULOUS_DATA_DIR");
@@ -952,8 +950,7 @@ static void core_requester_click(void)
 static FILE *core_level_dat_open(void)
 {
     char fallback[4096], path[4200];
-    const char *directory = getenv("POPULOUS_DATA_DIR"), *assets = getenv("POPULOUS_ASSET_DIR");
-    if (!assets) assets = POPULOUS_DEFAULT_ASSET_DIR;
+    const char *directory = getenv("POPULOUS_DATA_DIR"), *assets = asset_dir_resolve();
     snprintf(fallback, sizeof fallback, "%s/raw", assets);
     if (!directory) directory = fallback;
     snprintf(path, sizeof path, "%s/level.dat", directory);
@@ -1064,10 +1061,10 @@ static const int16_t core_words[20] = {9,-1,5,-1,3,-1,7,-1,1,8,2,-1,1,2,9,6,1,6,
 /* The original's working directory: POPULOUS_DATA_DIR, else <assets>/raw. */
 static FILE *core_open_raw(const char *name)
 {
-    const char *directory = getenv("POPULOUS_DATA_DIR"), *assets = getenv("POPULOUS_ASSET_DIR");
+    const char *directory = getenv("POPULOUS_DATA_DIR"), *assets = asset_dir_resolve();
     char path[4160];
     if (directory) snprintf(path,sizeof path,"%s/%s",directory,name);
-    else snprintf(path,sizeof path,"%s/raw/%s",assets ? assets : POPULOUS_DEFAULT_ASSET_DIR,name);
+    else snprintf(path,sizeof path,"%s/raw/%s",assets,name);
     return fopen(path,"rb");
 }
 /* _read_lord asm:16631-16663: 0x7d00 bytes of four plane-major planes

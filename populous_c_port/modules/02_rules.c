@@ -1705,8 +1705,7 @@ static void core_free_all_sounds(void) { core_kill_effect(0,4); audio_bank_free(
 /* _load_sound asm:20712-20872, from <assets>/raw/<name>; 0 or -1. */
 static int core_load_sound(const char *name)
 {
-    const char *directory = getenv("POPULOUS_ASSET_DIR");
-    if (!directory) directory = POPULOUS_DEFAULT_ASSET_DIR;
+    const char *directory = asset_dir_resolve();
     char path[1024], error[128];
     snprintf(path,sizeof path,"%s/raw/%s",directory,name);
     FILE *file = fopen(path,"rb");
@@ -2416,8 +2415,7 @@ static int game_reset_start(StartSelection selection)
     if (!prg_screen) return 0;
     LandRules loaded;
     char error[160];
-    const char *asset_directory = getenv("POPULOUS_ASSET_DIR");
-    if (!asset_directory) asset_directory = POPULOUS_DEFAULT_ASSET_DIR;
+    const char *asset_directory = asset_dir_resolve();
     char default_data[4096];
     int path_length = snprintf(default_data,sizeof default_data,"%s/raw",asset_directory);
     if (path_length < 0 || (size_t)path_length >= sizeof default_data) return 0;

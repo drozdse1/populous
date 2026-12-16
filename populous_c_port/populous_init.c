@@ -32,6 +32,7 @@
 #ifndef POPULOUS_DEFAULT_ASSET_DIR
 #define POPULOUS_DEFAULT_ASSET_DIR "binaries/populous-extracted"
 #endif
+#include "asset_dir.h"
 
 /* Global state (replaces the huge A4-relative area) */
 AmigaGlobals g;
@@ -930,8 +931,7 @@ static int launch_read(const char *root, const char *name, uint8_t *out, size_t 
  * load.pic 5 planes + palette, demo.pic, land0, font.dat, popsam. */
 static int launch_load_assets(void)
 {
-    const char *root = getenv("POPULOUS_ASSET_DIR");
-    if (!root) root = POPULOUS_DEFAULT_ASSET_DIR;
+    const char *root = asset_dir_resolve();
     uint8_t raw_palette[64];
     char error[160];
     static uint8_t popsam[TITLE_POPSAM_SIZE];

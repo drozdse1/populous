@@ -39,6 +39,11 @@ User-captured gameplay screenshot, November 2, 2026, showing the defeat screen o
 
 ## Building the C Port
 
+On a fresh Debian/Ubuntu/WSL2 machine, start with `populous_c_port/scripts/bootstrap.sh --check`
+(verifies prerequisites, prints the install command) and then
+`populous_c_port/scripts/bootstrap.sh` (build and tests); see `populous_c_port/README.md`
+"Fresh machine: bootstrap" and "Supported platforms".
+
 This branch builds with the Makefile in `populous_c_port`. Run all commands from there:
 
 ```bash
