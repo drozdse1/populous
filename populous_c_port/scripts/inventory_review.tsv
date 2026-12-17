@@ -1,0 +1,37 @@
+# Manual review of every routine the matcher left partial or missing.
+# Columns (tab separated): asm (main|prg), label, class, note.
+# inventory.py applies these after automatic classification; a review whose
+# class differs from the automatic one is shown as "reviewed: was <class>".
+#
+# Launcher (src/populous_main.asm)
+main	SUB_308	host adapter	finds a buffer in the -32156,A4 allocation table and frees it via SUB_55BA; port buffers are host allocations (sub_308 is a log-only shim)
+main	SUB_15FA	host adapter	fills the -32140,A4 pointer table with 300-byte strides into the AllocMem block; host memory layout, the port uses static arrays
+main	SUB_1B8A	host adapter	re-lays 0x690 20-byte records of the loaded sprites0.dat/land0 buffer (LAB_6F82) into word order; the port reads the decoded extract_assets export (launch_load_assets, populous_init.c)
+main	SUB_1D0E	migrated	resets the LAB_1F9E credit-line pointer to LAB_1DCE; inline as launch.credit = 0 when the demo intro starts (populous_init.c:672)
+main	SUB_55F8	host adapter	writes colours into a copper list after its $0180 (COLOR00) move; the port fades palettes directly (launch_fade_*)
+main	SUB_5636	host adapter	builds hardware-sprite data words from LAB_722C; the port blits actor frames (SUB_50B2/SUB_50E6 path, populous_init.c:443)
+main	LAB_5706	host adapter	encodes SPRxPOS/SPRxCTL words for an actor's hardware sprite; replaced by the port's actor blits
+# Game (src/populous_prg.asm)
+prg	_create_mouse	host adapter	sets _mouse_limit and installs the VBI mouse server (_setup_interrupt); SDL mouse events replace it. C _create_mouse/_setup_interrupt (modules/02_rules.c:2771) are unreachable legacy shims
+prg	_setup_interrupt	host adapter	AddIntServer("petersint") for _mouse; SDL input replaces the interrupt. Legacy C shim modules/02_rules.c:2777 is unreachable
+prg	_make_thing	migrated	original_make_thing (modules/02_rules.c:1916), called from the _make_alt translation
+prg	_move_explorer	migrated	inlined in core_move (modules/02_rules.c:719), cites asm:4425-4559
+prg	_set_battle	migrated	inlined in core_move (modules/02_rules.c:757, asm:6604-6656) and documented in _move_peeps (modules/04_render_input.c:216)
+prg	_do_place_funny	migrated	core_place_funny (modules/02_rules.c, reachable); the C forwarder _do_place_funny (modules/04_render_input.c:411) has no caller
+prg	_get_a_message	migrated	resumable core_msg_* requester (modules/05_serial.c, header cites asm:11143-11181)
+prg	_try_serial	migrated	resumable core_two_* / core_try_* steps (modules/05_serial.c, header cites asm:11903-12102)
+prg	SUB_49938	host adapter	planar screen address for a map block (_draw_it/_drw_blk); the port renders chunky pixels via graphics.c
+prg	_copy_screen	host adapter	CPU copy of a 320x200x4 planar screen; ___copy_screen is a log-only shim, the port redraws into game_pixels
+prg	_open_screen	host adapter	planar screen/copper set-up; ___open_screen creates the SDL window
+prg	_read_back_scr	host adapter	DOS read of qaz.pic into _back_scr; the port uses the extract_assets export (graphics_load)
+prg	_read_sprites	host adapter	DOS read of sprites<n>.dat; graphics_load/land_rules_parse read the export (graphics.c:47, land_data.c:28)
+prg	_Setscreen	host adapter	selects the displayed bitplanes and inserts hardware sprites; SDL presentation (amiga_present) replaces it
+prg	_swap_screens	host adapter	double-buffer swap of _w_screen/_d_screen; ___swap_screens presents the SDL frame
+prg	_sprite_to_amiga	host adapter	AllocMem + _convert_sprite into hardware-sprite format; the pointer is drawn by graphics_blit (core_pointer_frames, modules/02_rules.c)
+prg	_free_amiga_sprites	host adapter	FreeMem of the hardware-sprite buffers; nothing to free on the host
+prg	_display_debug	missing	F9 debug requester (AvailMem, bad_castles/bad_towns, _battle_1, protection words; reached from _animate debug_key_stats asm:866-867). ___display_debug only logs and F9 is not bound. See TODO.md P0
+prg	_pixel	host adapter	planar putpixel for the overview map; core_a_putpixel writes game_pixels
+prg	_draw_sprite	host adapter	planar masked sprite blit; graphics_blit (graphics.c) replaces it
+prg	_insert_sprite	host adapter	writes hardware-sprite control words into the copper/sprite list; SDL draws the pointer
+prg	_close_channels	host adapter	CloseDevice/DeletePort/FreeMem of audio.device IORequests; audio_close (audio.c) replaces it
+prg	_the_prot5	unused in original	not code: a protection data word (ORI.B #0 = $0000) read by _display_debug and written by _start_game; no caller

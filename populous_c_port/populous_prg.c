@@ -47,7 +47,7 @@
 #include "pop_log.h"
 #include "serial_link.h"
 
-/* Host-side demo / window state (not part of the A4 image). */
+/* Host-side window and run state (not part of the A4 image). */
 static AmigaScreen *prg_screen = NULL;
 static int prg_quit = 0;
 static int prg_status = EXIT_SUCCESS;

@@ -260,7 +260,7 @@ static int core_check_life(int owner, int position)
     if (life < 35) return 0;
     return life == 305 ? 3050 : life;
 }
-/* _set_town asm:5865-6062. Original block IDs, simplified drawing only. */
+/* _set_town asm:5865-6062: original block IDs into the map; the renderer draws them. */
 static void core_set_town(int person, int remove)
 {
     int position = peep_position(person), owner = peep_owner(person);
@@ -1515,8 +1515,8 @@ static int core_consume_from(int first)
             else if (y == 13) core_load_ground(x);
             /* y=7 asm:18607-18650: not while the other side's mailbox also
              * holds options; our side shows _options(x ? player : not_player).
-             * y=8 asm:18729-18733: _new_map = 0, _game_options. The serial
-             * exchange that follows for two players is not ported. */
+             * y=8 asm:18729-18733: _new_map = 0, _game_options; for two
+             * players the y=8 packet follows (core_serial_y8_send). */
             else if (y == 7 && owner == player && !core_req.kind) {
                 const uint8_t *other = stats_bytes(owner ? 0 : 1);
                 if (!(other[2] == 7 && other[0] == 14)) core_options_open(x ? player : not_player);
@@ -2562,15 +2562,11 @@ static int game_reset_start(StartSelection selection)
     in_conquest = scenario * 5;
     current_start_pop_you = entry[6];
     current_start_pop_enemy = entry[7];
-    demo_mana = 50;
-    demo_shield_timer = growth_tick = 0;
     prg_quit = 0;
     _setup_display();
     } else {
         current_start_pop_you = original.record.your_count;
         current_start_pop_enemy = original.record.enemy_count;
-        demo_mana = 50;
-        demo_shield_timer = growth_tick = 0;
         prg_quit = 0;
     }
     /* Conquest start asm:12762-12767 and speed asm:409-411, not static "abc".
@@ -2599,7 +2595,7 @@ static int game_reset_start(StartSelection selection)
     core_result = core_battles = core_settlements = core_tool = core_swamp_selected = 0; core_set_pointer();
     xoff = yoff = 6;
     if (selection.kind != START_SYNTHETIC) {
-        /* Host camera accommodation: original inhabitants are not on demo plots. */
+        /* Host camera accommodation: original inhabitants are not on the synthetic plots. */
         int cell = peep_position(core_leader(0) - 1);
         xoff = cell % 64 - 3;
         yoff = cell / 64 - 3;
@@ -2664,20 +2660,17 @@ static void _keyboard(void) { POP_LOGD("PRG", "_keyboard"); }
 static void _mouse(void)    { POP_LOGD("PRG", "_mouse"); }
 
 /* =========================================================================
- * TRANSLATED FROM THE ASSEMBLY CHUNK YOU PASTED (populous.prg, 1993 Hit Squad)
- * _main, _rs, _closeall, mouse/serial setup, open/close lib, _setup_display
- * (full conquest variable handling with the conq_ bytes, seed/terrain/powers/mode),
- * _animate (the heartbeat with icon setup, conquest show_world path, move_mana +
- * draw + sprite layers, peeps overview dots, do_funny/move_peeps, view_timer,
- * game_turn funny, show_shield, keyboard numpad scrolls + debug keys A(win)/F9(stats)/*(cheat),
- * sculpt/interogate/zoom/button handling).
+ * populous.prg start-up and shutdown (_main, _rs, _closeall, mouse/serial
+ * interrupt set-up, _openlibrary/_closelibrary, _setup_display) and the
+ * synthetic-scenario path of prg_main. Gameplay lives in game_tick/core_*;
+ * INVENTORY.md maps every original routine to its C location or host adapter.
  *
- * 1993 notes ("new section not in 1989", "1989 has two lines here", "Peter's interrupt",
- * conquest comments on seed/terrain/power bitfields/mode) are kept as comments.
+ * The 1993 notes ("new section not in 1989", "1989 has two lines here",
+ * "Peter's interrupt", conquest seed/terrain/power/mode fields) are kept.
  * A4 accesses use the DISP macros (exact d16 displacements from the listing).
- * Graphics are routed to the SDL layer (or printf + TODO for unimplemented pieces).
- * More bodies (the callees like _move_peeps, _draw_map etc.) will be filled when
- * you paste their assembly.
+ * Library, interrupt and display calls go to SDL host adapters or log-only
+ * `___x` shims. Of _animate's debug keys the port does not bind F9
+ * (_display_debug, see TODO.md); A is a host binding for Armageddon.
  * ========================================================================= */
 
 /* --- translated small init / cleanup / interrupt / lib functions --- */
@@ -2874,12 +2867,12 @@ static void _setup_display(void)
 
     { /* Generate the synthetic map before the first frame. */
         _make_alt();
-        _make_map();   /* real version takes 4 args - stub for now */
+        _make_map();   /* whole map: core_make_map_region(0,0,63,63) */
         _make_woods_rocks();
     }
 
     ___Setscreen(0xffff, (void*)(uintptr_t)back_scr, (void*)(uintptr_t)back_scr);
-    _draw_map();   /* real version takes 4 args from the chunk */
+    _draw_map();   /* whole view via _draw_it(0,0) */
 
     ___copy_screen((void*)(uintptr_t)w_screen, (void*)(uintptr_t)back_scr);
     ___copy_screen((void*)(uintptr_t)d_screen, (void*)(uintptr_t)back_scr);
@@ -2911,26 +2904,12 @@ static void _clear_map(void)
 
 static void _make_alt(void)
 {
-    /* Valid synthetic plane for the bounded scenarios; original generator pending. */
+    /* Synthetic scenarios start from a flat plane. Original worlds use the
+     * _make_alt translation in original_generate (original_make_thing). */
     for (int row = 0; row <= 64; ++row)
         for (int column = 0; column <= 64; ++column) core_set_vertex(column,row,1);
 }
-static void _make_woods_rocks(void) {}
-
-#if 0
-static void _place_first_people(void)
-{
-    ensure_prg_screen();
-    if (!prg_screen) return;
-    /* seed a few bright demo peeps dots */
-    for (int i = 0; i < 20; i++) {
-        int px = 50 + (i * 7) % 200;
-        int py = 50 + (i * 5) % 140;
-        if (px < prg_screen->width && py < prg_screen->height)
-            prg_screen->chunky_buffer[py * prg_screen->width + px] = prg_screen->palette[14]; /* bright */
-    }
-}
-#endif
+static void _make_woods_rocks(void) {}   /* synthetic scenarios only; original: original_woods */
 
 /* _move_mana asm:3164-3244, presentation only: the first _mana_values (A4
  * 0x8486) entry not below the player's mana picks the scale step, the

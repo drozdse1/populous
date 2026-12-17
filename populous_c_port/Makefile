@@ -97,6 +97,14 @@ test-game-sanitize: tests/test_game_sanitize
 endif
 
 PYTHON ?= python3
+# INVENTORY.md is generated from src/*.asm, the linked C sources and the ADF.
+.PHONY: inventory inventory-check
+inventory:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) scripts/inventory.py
+inventory-check:
+	PYTHONDONTWRITEBYTECODE=1 $(call with_timeout,$(TEST_TIMEOUT)) $(PYTHON) scripts/inventory.py --check
+test: inventory-check
+
 .PHONY: test-land test-land-sanitize test-land-local
 
 tests/test_land: tests/test_land.c land_data.c land_data.h

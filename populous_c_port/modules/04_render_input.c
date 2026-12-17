@@ -433,17 +433,6 @@ static void ___toggle_icon(int16_t i,int16_t a,int16_t b,void *scr){POP_LOGD("SD
 static void ___draw_it(int16_t y,int16_t x){_draw_it(y, x);}
 static void ___draw_s_32(int16_t x,int16_t y,void *scr){POP_LOGD("SDL", "draw_s_32");}
 static void ___draw_sprite(int16_t f,int16_t x,int16_t y,void *scr){POP_LOGD("SDL", "draw_sprite");}
-static void ___clr_wsc(void)
-{
-    /* Called every frame before main draw in the _animate path.
-     * For the demo, we can use it to occasionally "age" or reset minor overlay state
-     * (e.g. help the shield timer or dim a temp effect). Keeps the transcribed loop active.
-     */
-    if (demo_shield_timer > 0 && (growth_tick & 1)) {
-        demo_shield_timer--;  /* gentle decay if not refreshed */
-    }
-    /* printf removed for clean demo runs */
-}
 static void ___swap_screens(void)
 {
     ensure_prg_screen();
@@ -658,9 +647,4 @@ static uint16_t ___newrand(void)
     seed = d0;   /* write back to the global the game uses */
     return d0;
 }
-
-/* When you paste the next chunk (more of _animate, _move_peeps, _draw_map, any _do_* etc.)
- * we will replace the corresponding stub or extend the logic above with the real 68k translation,
- * keeping A4 + SDL low-level + all the 1993 notes.
- */
 

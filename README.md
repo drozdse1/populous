@@ -33,7 +33,7 @@ User-captured gameplay screenshot, November 2, 2026, showing the defeat screen o
 .
 ├── src/                      # Original 68000 disassembly (from tetracorp)
 ├── populous_c_port/          # C/SDL2 port (our translation work)
-├── grok.md                   # Detailed project + development documentation
+├── grok.md                   # Historical development notes (not the current status)
 └── README.md
 ```
 

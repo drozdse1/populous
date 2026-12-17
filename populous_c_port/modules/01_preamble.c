@@ -24,7 +24,6 @@ static void  ___toggle_icon(int16_t,int16_t,int16_t,void*);
 static void  ___draw_it(int16_t,int16_t);
 static void  ___draw_s_32(int16_t,int16_t,void*);
 static void  ___draw_sprite(int16_t,int16_t,int16_t,void*);
-static void  ___clr_wsc(void);
 static void  ___swap_screens(void);
 static int   ___show_world(void);
 static void  ___return_to_game(void);
@@ -50,15 +49,11 @@ static void ___SetIntVector(int16_t vec, void *handler) { POP_LOGD("PRG", "SetIn
 static void *___OpenLibrary(const char *name, uint32_t ver) { POP_LOGD("PRG", "OpenLibrary %s", name); return (void*)0x1000; }
 static void  ___CloseLibrary(void *base) { POP_LOGD("PRG", "CloseLibrary"); }
 
-/* Note: many more offsets exist in the full binary (map at ~0x5b376 area etc.).
-   Add them as we translate more bodies. The prg_a4_area simulates the entire
-   A4-relative + absolute data space for this prg. */
+/* prg_a4_area (a4_state.h) holds the whole A4-relative data space of the prg;
+   named accessors are in a4_state.h, the rest use A4_WORD/A4_LONG/A4_DISP. */
 
-/* === Demo data for fast visual testing ===
- * State is now stored in the emulated A4 globals (map_who etc.) for higher fidelity
- * to the real game (see tetracorp analysis and asm LEA for _map_who at +0x1f88 etc.).
- * demo_height is now an accessor macro into the A4 map storage.
- * This prepares the demo for when real _make_map/_draw_map bodies are translated.
+/* Synthetic-scenario accessors (`populous_init_port N`). They read the same
+ * emulated A4 map storage as the original-rule code (_map_alt etc.).
  */
 #define DEMO_MAP_W 64
 #define DEMO_MAP_H 64
@@ -72,9 +67,6 @@ static void  ___CloseLibrary(void *base) { POP_LOGD("PRG", "CloseLibrary"); }
  * The unresolved fields remain bytes, not a guessed native struct. */
 #define MAX_DEMO_PEEPS 208
 #define num_demo_peeps no_peeps
-static int demo_mana = 50; /* Display placeholder, never earned/spent by demo rules. */
-static int demo_shield_timer;
-static int growth_tick;
 static int16_t peep_word(int index, int offset)
 {
     int16_t value;
@@ -173,15 +165,16 @@ static void _openlibrary(void);
 static void _setup_display(void);
 static void _animate(void);
 
-/* The rest are still stubs or will be filled when their bodies are provided in future chunks */
+/* Map construction; see INVENTORY.md for where each original routine lives. */
 static void _clear_map(void);
 static void _make_map(void);
-static void _make_alt(void);   /* from the chunk translation */
+static void _make_alt(void);   /* synthetic flat plane (modules/02_rules.c) */
 static void _draw_it(int16_t y, int16_t x);   /* forward for the call below */
 
 static void _draw_map(void)
 {
-    /* simple visible world draw for motivation - real one when body pasted */
+    /* Whole view. The original's region form _draw_map(x0,y0,x1,y1) only
+     * writes the overview map; see core_draw_map (modules/02_rules.c). */
     _draw_it(0, 0);
 }
 static void _mod_map(void);
@@ -433,9 +426,10 @@ extern const unsigned char _icon_data[];
 extern const unsigned char _font_data[];
 /* The many str* fragments for level codes live in the TEXT sections of the original binary. */
 
-/* The many tiny printf stubs for the remaining symbols are defined later in this file
- * (they were kept from the previous skeleton so all called functions have bodies).
- * When real assembly is pasted we will replace the matching stub with a full translation.
+/* The `___x` names defined in modules/04_render_input.c are host adapters for
+ * the original A4 thunks. Several only log (display, sprite and file calls the
+ * SDL renderer and asset loader replace); INVENTORY.md lists them as empty
+ * wrappers, never as implementations.
  */
 
 /* The prg also contains its own C runtime shims, math (dot_mulu etc.), and Amiga library thunks. */
@@ -624,18 +618,8 @@ void prg_main(void)
 int prg_exit_status(void) { return prg_status; }
 
 
-/* --- Minimal stub implementations for the functions called from prg_main
- * and the core loop. These match the symbols in the map exactly.
- * Real bodies will come from translating pasted assembly chunks.
- */
-#if 0
-/* old skeleton duplicate - real translated version from the chunk is present later */
-static void _setup_display(void)
-{
-    POP_LOGD("PRG", "_setup_display (old)");
-}
-#endif
-
+/* Copper lists are a host concern: SDL presents the frame (_make_copper,
+ * INVENTORY.md "host adapter"). */
 static void _make_copper(void)
 {
     POP_LOGD("PRG", "_make_copper");

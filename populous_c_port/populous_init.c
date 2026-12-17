@@ -125,16 +125,9 @@ static void sub_6D08(void);
 static void sub_6D14(void);
 static void sub_6D20(void);
 
-/* The real game entry point (after the launcher loads "populous.prg")
- * In the original flow, after the loader choice and setup, it loads
- * "populous.prg" into memory and jumps to its entry (see SUB_17B2 area etc.).
- * When you paste the prg disassembly or the code after the launcher,
- * replace this stub with the real translated main loop.
- */
-static void main_game_entry(void);   /* will become the heart of the port */
 
 /* ========================================================================= */
-/* Low-level memory + library stubs (faithful to the original calls)         */
+/* Host adapters for the launcher's Exec/graphics calls (INVENTORY.md)      */
 /* ========================================================================= */
 
 static void *amiga_alloc_mem(uint32_t size, uint32_t attributes)
@@ -1033,14 +1026,12 @@ static int sub_456(void)
     return launch.choice;
 }
 
-/* SUB_536 - sets up a ton of tables (the big data area after the code) */
+/* Log-only legacy marker. The original SUB_536 (asm:449-502) is called only
+ * from SUB_714 (asm:593) and resets the intro actors; that is ported as
+ * launch_sub536_begin. The launcher's data tables are C arrays (intro_data.c). */
 static void sub_536(void)
 {
-    POP_LOGD("DATA", "SUB_536 - initializing the big lookup tables (palettes, etc.)");
-
-    /* In the disassembly this clears and fills many tables at labels like
-     * LAB_6F62, LAB_6F82, LAB_6FD2 etc. with the numeric data that follows.
-     * We just acknowledge it here — the actual table data is in the DATA section. */
+    POP_LOGD("DATA", "SUB_536 - launcher tables are static C data");
 }
 
 /* ========================================================================= */
@@ -1093,7 +1084,7 @@ int main(int argc, char **argv)
     }
     if (!choice) { status = EXIT_SUCCESS; goto cleanup; }
 
-    sub_536();          /* initialize the large data tables that follow in the binary */
+    sub_536();          /* log only; not an original SUB_4 call */
 
     /* SUB_16E asm:120-126 stores the choice at $42; populous.prg's _main
      * reads its low word as _start_of_game (prg asm:94-96). prg_main()
