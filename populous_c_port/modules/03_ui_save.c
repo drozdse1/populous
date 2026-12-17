@@ -955,7 +955,11 @@ static FILE *core_level_dat_open(void)
     snprintf(fallback, sizeof fallback, "%s/raw", assets);
     if (!directory) directory = fallback;
     snprintf(path, sizeof path, "%s/level.dat", directory);
-    return fopen(path, "rb");
+    /* AmigaDOS Open fails on a drawer; host fopen would not. */
+    FILE *file = fopen(path, "rb");
+    struct stat status;
+    if (file && (fstat(fileno(file), &status) || !S_ISREG(status.st_mode))) { fclose(file); file = NULL; }
+    return file;
 }
 /* _do_message(strInsertDisk,0) asm:11098-11141. */
 /* The argument 1 of ___load_ground's call adds CANCEL (asm:11100-11104). */
@@ -1594,10 +1598,14 @@ static void core_show_the_shield(GraphicsSheet small)
             else { core_draw_bar(0x24,0x25,16,pop/0x100,9); core_draw_bar(0x25,0x25,16,(pop%0x100)/16,9); }
         }
     }
-    /* good_pop/bad_pop bars asm:3062-3147. */
-    int32_t good = (int32_t)core_good_pop(0), bad = (int32_t)core_good_pop(1);
-    core_draw_bar(0x20,0x1f,0x20,good ? (int)(31*good/50000+1) : 0,15);
-    core_draw_bar(0x27,0x1f,0x20,bad ? (int)(31*bad/50000+1) : 0,8);
+    /* good_pop/bad_pop bars asm:3062-3147: ___mulu by 31 (32-bit wrap),
+     * ___divs by 50000, ADDQ.L #1, the low word to _draw_bar (asm:3093-3102,
+     * 3120-3129). */
+    for (int owner = 0; owner < 2; ++owner) {
+        uint32_t population = core_good_pop(owner);
+        int16_t length = population ? (int16_t)((int32_t)(population * 31u) / 50000 + 1) : 0;
+        core_draw_bar(owner ? 0x27 : 0x20,0x1f,0x20,length,owner ? 8 : 15);
+    }
 }
 
 /* Funny occupant (map_who byte >= $D1), _move_sprite asm:15951-16258: the

@@ -23742,12 +23742,870 @@ static void test_debug_requester(void)
 /* ========================================================================
  * Test runner (focused --flags first, then the full suite)
  * ======================================================================== */
+
+/* ========================================================================
+ * Robustness soak (TODO "Lange Partien, alle Terrainarten, ungueltige
+ * Eingaben, Ressourcenfehler, wiederholtes Laden/Reset und sauberes
+ * Beenden"). Only reached through the --soak-* selectors (`make test-soak`,
+ * SOAK_TEST_TIMEOUT); the default suite never runs them. Real data
+ * (POPULOUS_TEST_REAL_DATA) plays original levels, otherwise the synthetic
+ * scenarios on the prepare_rule_data fixture. Writes outside the A4 or any
+ * other host object are left to the ASan/UBSan build (test_game_sanitize).
+ * ======================================================================== */
+static uint32_t soak_seed = 0x2545f491u;
+static uint32_t soak_random(void)
+{
+    soak_seed ^= soak_seed << 13; soak_seed ^= soak_seed >> 17; soak_seed ^= soak_seed << 5;
+    return soak_seed;
+}
+static int soak_real(void) { return getenv("POPULOUS_TEST_REAL_DATA") != NULL; }
+static uint64_t soak_hash(void)
+{
+    uint64_t hash = 1469598103934665603ull;
+    for (size_t at = 0; at < sizeof prg_a4_area; ++at) hash = (hash ^ prg_a4_area[at]) * 1099511628211ull;
+    return hash;
+}
+
+/* map_who/peep invariants every few ticks. A claim (1..208) is always a
+ * live peep's cell or its departure cell (assert_live_occupancy); several
+ * peeps may share a cell, only one holds the claim (counted); 0xd1..0xff
+ * are the _funny markers (asm:15620-15680, drawn by core_draw_funny), and
+ * 0xd1-0xd0 = 209..208 never occurs. A live peep stands on 0..4096 (4096:
+ * the _place_people fallback cell, CORE_CELL_OFF). The mana longs are
+ * 32-bit and every add/sub wraps (ADD.L/SUB.L), so they carry no range of
+ * their own; only the population words must stay positive for a live peep
+ * by definition and <= 0x7fff by MOVE.W. */
+typedef struct { long checks, funny, unclaimed; int32_t mana_low, mana_high; } SoakStats;
+static SoakStats soak_stats;
+static void soak_invariants(void)
+{
+    assert(no_peeps >= 0 && no_peeps <= 208);
+    for (int cell = 0; cell < 4096; ++cell) {
+        int who = map_who[cell];
+        if (!who) continue;
+        if (who >= 0xd1) { ++soak_stats.funny; continue; }
+        assert(who <= 208);
+        int person = who - 1, position = peep_word(person, 8);
+        assert(person < no_peeps && peep_word(person, 4) > 0 &&
+               (position == cell || (int16_t)(position - peep_word(person, 10)) == cell));
+    }
+    for (int person = 0; person < no_peeps; ++person) {
+        if (peep_word(person, 4) <= 0) continue;
+        int position = peep_word(person, 8);
+        assert(position >= 0 && position <= CORE_CELL_OFF);
+        if (core_who(position) != person + 1) ++soak_stats.unclaimed;
+    }
+    for (int owner = 0; owner < 2; ++owner) {
+        int32_t mana = core_mana(owner);
+        if (!soak_stats.checks || mana < soak_stats.mana_low) soak_stats.mana_low = mana;
+        if (!soak_stats.checks || mana > soak_stats.mana_high) soak_stats.mana_high = mana;
+    }
+    ++soak_stats.checks;
+}
+static void soak_report(const char *what)
+{
+    printf("%s: %ld checks, %ld funny cells, %ld live peeps sharing a claimed cell, mana %d..%d\n",
+           what, soak_stats.checks, soak_stats.funny, soak_stats.unclaimed,
+           soak_stats.mana_low, soak_stats.mana_high);
+    memset(&soak_stats, 0, sizeof soak_stats);
+}
+
+/* First original level on each landscape (real data), else the synthetic
+ * scenario of that _ground_in (demo_levels[][5]). */
+static StartSelection soak_start_for_terrain(int terrain)
+{
+    if (!soak_real()) {
+        for (int scenario = 0; scenario < 8; ++scenario)
+            if (demo_levels[scenario][5] == terrain) return (StartSelection){START_SYNTHETIC, scenario};
+        assert(!"no synthetic scenario on this landscape");
+    }
+    LevelTable table;
+    LevelStart start;
+    char error[160];
+    assert(level_data_load(getenv("POPULOUS_DATA_DIR"), &table, error, sizeof error));
+    for (unsigned number = 0; number < LEVEL_COUNT; ++number)
+        if (level_data_select(&table, number, &start) && start.record.terrain == terrain)
+            return (StartSelection){START_ORIGINAL, (int)number};
+    assert(!"no original level on this landscape");
+    return (StartSelection){START_SYNTHETIC, 0};
+}
+
+/* Legal scripted input: the MatchScript rescue clicks (lower land under the
+ * enemy, round-robin vertex-major) every 4th tick through the isometric
+ * view and minimap, plus a key from the player's legal set every 97 ticks
+ * (tendencies, magnet tool, powers that check their own mana and
+ * permission bits). Armageddon is left out: it ends a long game at once. */
+static void soak_play(int ticks)
+{
+    static const SDL_Keycode keys[] = {SDLK_1, SDLK_q, SDLK_2, SDLK_v, SDLK_3, SDLK_f,
+                                        SDLK_m, SDLK_k, SDLK_m, SDLK_s, SDLK_0, SDLK_LEFT, SDLK_DOWN};
+    unsigned step = 0, key = 0;
+    for (int tick = 0; tick < ticks && !core_result; ++tick) {
+        if (tick % 4 == 0) match_input(1, 1, MATCH_VERTEX_MAJOR, &step);
+        if (tick % 97 == 50) paint_key(keys[key++ % (sizeof keys / sizeof *keys)], 0);
+        main_loop_step();
+        if (tick % 16 == 0) soak_invariants();
+    }
+    soak_invariants();
+}
+
+/* The synthetic fixture lacks level.dat and the sound banks that the
+ * boot screens and prg_main read; take them from the compiled asset
+ * export, as copy_real_font does for the font. */
+static const char *const soak_raw_files[] = {"level.dat", "gmusic1", "gwords", "lord.pic", "mouths.pic"};
+static void soak_prepare(void)
+{
+    prepare_rule_data();
+    if (soak_real()) return;
+    char raw[4200], command[9000];
+    snprintf(raw, sizeof raw, "%s/raw", test_data_directory);
+    assert(!mkdir(raw, 0700));
+    for (size_t k = 0; k < sizeof soak_raw_files / sizeof *soak_raw_files; ++k) {
+        snprintf(command, sizeof command, "cp '%s/raw/%s' '%s/' && cp '%s/raw/%s' '%s/'", POPULOUS_DEFAULT_ASSET_DIR,
+                 soak_raw_files[k], raw, POPULOUS_DEFAULT_ASSET_DIR, soak_raw_files[k], test_data_directory);
+        assert(!system(command));
+    }
+}
+static void soak_cleanup(void)
+{
+    if (!soak_real()) {
+        char path[4200];
+        for (size_t k = 0; k < sizeof soak_raw_files / sizeof *soak_raw_files; ++k) {
+            snprintf(path, sizeof path, "%s/raw/%s", test_data_directory, soak_raw_files[k]); assert(!unlink(path));
+            snprintf(path, sizeof path, "%s/%s", test_data_directory, soak_raw_files[k]); assert(!unlink(path));
+        }
+        snprintf(path, sizeof path, "%s/raw", test_data_directory);
+        assert(!rmdir(path));
+    }
+    cleanup_rule_data();
+}
+
+/* --soak-long: several levels, each for many thousand ticks. */
+static void test_soak_long(int ticks)
+{
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    for (int terrain = 0; terrain < 4; ++terrain) {
+        StartSelection start = soak_start_for_terrain(terrain);
+        for (int round = 0; round < 2; ++round) {
+            if (round) {
+                if (start.kind == START_ORIGINAL) start.number += 1;
+                else start.number = (start.number + 4) % 8;
+            }
+            assert(game_reset_start(start));
+            SDL_SetWindowSize(prg_screen->window, 640, 512);
+            soak_play(ticks);
+            printf("soak long: start %d/%d terrain %d -> result %d after %u turns, pop %d/%d\n",
+                   (int)start.kind, start.number, ground_in, core_result, (uint16_t)game_turn,
+                   core_population(0), core_population(1));
+        }
+    }
+    soak_report("soak long");
+    _closeall();
+    SDL_Quit();
+}
+
+/* Sculpt both ways at random vertices and cast every power with full mana
+ * and permission (as _paint_map's casts or a high level allow), then play on. */
+static void soak_terrain_round(void)
+{
+    SDL_SetWindowSize(prg_screen->window, 640, 512);
+    for (int k = 0; k < 400; ++k) {
+        core_sculpt((int)(soak_random() % 65), (int)(soak_random() % 65), soak_random() & 1 ? 1 : -1);
+        game_tick();
+        if (k % 8 == 0) soak_invariants();
+    }
+    for (int owner = 0; owner < 2; ++owner) {
+        core_mana_long(owner) = 1999999;
+        stats_power_mask(owner) = (int16_t)0xffff;
+    }
+    static void (*const powers[])(void) = {_do_quake, _do_volcano, _do_knight, _do_flood};
+    for (int k = 0; k < 24; ++k) {
+        xoff = (int16_t)(soak_random() % 57); yoff = (int16_t)(soak_random() % 57);
+        if (k % 5 == 4) core_swamp(player, xoff + 4, yoff + 4, ___newrand);
+        else powers[k % 4]();
+        for (int tick = 0; tick < 20; ++tick) { main_loop_step(); if (tick % 4 == 0) soak_invariants(); }
+    }
+    for (int tick = 0; tick < 600 && !core_result; ++tick) { main_loop_step(); if (tick % 8 == 0) soak_invariants(); }
+    if (!core_result) {
+        _do_war();
+        for (int tick = 0; tick < 4000 && !core_result; ++tick) { main_loop_step(); if (tick % 16 == 0) soak_invariants(); }
+    }
+    soak_invariants();
+}
+
+/* --soak-terrain: landscapes 0..3 and an editor LAND4 built from LAND0. */
+static void test_soak_terrain(void)
+{
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    for (int terrain = 0; terrain < 4; ++terrain) {
+        assert(game_reset_start(soak_start_for_terrain(terrain)));
+        assert(ground_in == terrain);
+        soak_terrain_round();
+        printf("soak terrain %d: result %d, pop %d/%d\n", terrain, core_result, core_population(0), core_population(1));
+    }
+    /* LAND4: LAND0 with reversed colours, loaded by the editor key 5. */
+    char *previous = strdup(getenv("POPULOUS_DATA_DIR")), path[4200], directory[] = "/tmp/populous-soak-land-XXXXXX";
+    assert(previous && mkdtemp(directory));
+    uint8_t land[LAND_FILE_SIZE];
+    snprintf(path, sizeof path, "%s/land0", previous);
+    FILE *in = fopen(path, "rb");
+    assert(in && fread(land, 1, sizeof land, in) == sizeof land && !fclose(in));
+    for (int i = 0; i < 16; ++i) land[96 + i] = (uint8_t)(15 - i);
+    snprintf(path, sizeof path, "%s/land4", directory);
+    FILE *out = fopen(path, "wb");
+    assert(out && fwrite(land, 1, sizeof land, out) == sizeof land && !fclose(out));
+    assert(game_reset_start(soak_start_for_terrain(0)));
+    assert(!setenv("POPULOUS_DATA_DIR", directory, 1));
+    paint_map = 1;
+    paint_key(SDLK_5, 0);
+    game_tick();
+    assert(ground_in == 4 && core_disk_message == CORE_DISK_NONE && map_colour_data[0] == 15);
+    paint_map = 0;
+    soak_terrain_round();
+    printf("soak terrain LAND4: result %d, pop %d/%d\n", core_result, core_population(0), core_population(1));
+    assert(!setenv("POPULOUS_DATA_DIR", previous, 1));
+    unlink(path);
+    rmdir(directory);
+    free(previous);
+    soak_report("soak terrain");
+    _closeall();
+    SDL_Quit();
+}
+
+/* --soak-fuzz: seeded random SDL events through the real event queue and
+ * ___keyboard for many frames: every key code range (unmapped, F-keys,
+ * keypad, scancode-masked), presses/releases of every button at in-window,
+ * negative, past-the-edge and INT_MIN/INT_MAX coordinates, motion, wheel,
+ * text, window resizes down to 1x1 and up to 16384, focus and visibility
+ * events. Escape and SDL_QUIT must set prg_quit and nothing else; the
+ * test then clears it and plays on. */
+static int soak_coordinate(int extent)
+{
+    switch (soak_random() % 8) {
+    case 0: return -1 - (int)(soak_random() % 100000);
+    case 1: return extent + (int)(soak_random() % 100000);
+    case 2: return soak_random() & 1 ? INT32_MIN : INT32_MAX;
+    case 3: return extent - 1;
+    case 4: return 0;
+    default: return extent > 0 ? (int)(soak_random() % (unsigned)extent) : 0;
+    }
+}
+static void test_soak_fuzz(int frames)
+{
+    char saves[] = "/tmp/populous-soak-saves-XXXXXX";
+    assert(mkdtemp(saves) && !setenv("POPULOUS_SAVE_DIR", saves, 1));
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    assert(game_reset_start(soak_start_for_terrain(0)));
+    soak_seed = 0x9e3779b9u;
+    long quits = 0;
+    int seen[16] = {0};
+    for (int frame = 0; frame < frames; ++frame) {
+        int width, height;
+        SDL_GetWindowSize(prg_screen->window, &width, &height);
+        int resized = 0;
+        for (int n = (int)(soak_random() % 4); n > 0; --n) {
+            SDL_Event event;
+            memset(&event, 0, sizeof event);
+            uint32_t kind = soak_random() % 16;
+            if (kind < 5) {
+                static const SDL_Keycode special[] = {SDLK_UNKNOWN, SDLK_F1, SDLK_F5, SDLK_F9, SDLK_F12, SDLK_DELETE,
+                    SDLK_RETURN, SDLK_KP_ENTER, SDLK_BACKSPACE, SDLK_LEFT, SDLK_UP, SDLK_KP_7, SDLK_KP_3,
+                    SDLK_LSHIFT, SDLK_CAPSLOCK, SDLK_PRINTSCREEN, 0x7fffffff, (SDL_Keycode)0x80000000u};
+                event.type = soak_random() % 4 ? SDL_KEYDOWN : SDL_KEYUP;
+                uint32_t pick = soak_random() % 4;
+                event.key.keysym.sym = pick == 0 ? special[soak_random() % (sizeof special / sizeof *special)] :
+                                       pick == 1 ? (SDL_Keycode)(0x40000000u | (soak_random() & 0x1ff)) :
+                                                   (SDL_Keycode)(soak_random() % 0x80);
+                event.key.keysym.mod = (Uint16)(soak_random() % 3 ? 0 : soak_random());
+                event.key.repeat = (Uint8)(soak_random() % 5 == 0);
+                /* Escape quits from every screen; keep it rare so the
+                 * fuzzer reaches deep requester states between quits. */
+                if (event.key.keysym.sym == SDLK_ESCAPE && soak_random() % 8) event.key.keysym.sym = SDLK_TAB;
+                /* F9's debug requester only leaves on its own button. */
+                if (event.key.keysym.sym == SDLK_F9 && soak_random() % 8) event.key.keysym.sym = SDLK_F10;
+            } else if (kind < 10) {
+                event.type = soak_random() % 3 ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+                event.button.button = (Uint8)(soak_random() % 7);
+                event.button.state = event.type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+                event.button.clicks = 1;
+                event.button.x = soak_coordinate(width);
+                event.button.y = soak_coordinate(height);
+            } else if (kind < 12) {
+                event.type = SDL_MOUSEMOTION;
+                event.motion.x = soak_coordinate(width);
+                event.motion.y = soak_coordinate(height);
+                event.motion.xrel = (int)soak_random() % 64 - 32;
+                event.motion.state = soak_random() % 4;
+            } else if (kind == 12) {
+                event.type = SDL_MOUSEWHEEL;
+                event.wheel.x = (Sint32)soak_random();
+                event.wheel.y = (Sint32)soak_random();
+            } else if (kind == 13) {
+                static const int sizes[][2] = {{1,1}, {16384,16384}, {640,512}, {320,256}, {1,4000}, {4000,1}, {641,513}};
+                const int *size = sizes[soak_random() % (sizeof sizes / sizeof *sizes)];
+                SDL_SetWindowSize(prg_screen->window, size[0], size[1]);
+                resized = 1;
+                event.type = SDL_WINDOWEVENT;
+                static const Uint8 windows[] = {SDL_WINDOWEVENT_FOCUS_LOST, SDL_WINDOWEVENT_FOCUS_GAINED,
+                    SDL_WINDOWEVENT_HIDDEN, SDL_WINDOWEVENT_SHOWN, SDL_WINDOWEVENT_MINIMIZED,
+                    SDL_WINDOWEVENT_RESTORED, SDL_WINDOWEVENT_LEAVE, SDL_WINDOWEVENT_SIZE_CHANGED};
+                event.window.event = windows[soak_random() % (sizeof windows / sizeof *windows)];
+                event.window.windowID = SDL_GetWindowID(prg_screen->window);
+                event.window.data1 = size[0];
+                event.window.data2 = size[1];
+            } else if (kind == 14) {
+                event.type = SDL_TEXTINPUT;
+                for (int k = 0; k < 4; ++k) event.text.text[k] = (char)(soak_random() | 1);
+            } else event.type = soak_random() % 64 ? SDL_USEREVENT : SDL_QUIT;
+            assert(SDL_PushEvent(&event) >= 0);
+        }
+        ___keyboard();
+        if (prg_quit) { ++quits; prg_quit = 0; }
+        core_serial_frame();
+        main_loop_step();
+        if (frame % 32 == 0) soak_invariants();
+        /* Each odd size lasts one frame: a 16384x16384 software target
+         * costs about 250 ms per frame under the dummy driver. */
+        if (resized) SDL_SetWindowSize(prg_screen->window, 640, 512);
+        /* Every 1000 frames back to a running game, as CANCEL/OK would. */
+        if (frame % 1000 == 999) {
+            seen[core_req.kind & 15] = 1;
+            core_req.kind = CORE_REQ_NONE; core_disk_message = CORE_DISK_NONE; core_lord.shown = 0;
+            if (core_result) assert(game_reset_start(soak_start_for_terrain((frame / 1000) % 4)));
+        }
+    }
+    printf("soak fuzz: %d frames, %ld quits, screens open at the 1000-frame marks:", frames, quits);
+    for (int kind = 0; kind < 16; ++kind) if (seen[kind]) printf(" %d", kind);
+    printf("\n");
+    soak_report("soak fuzz");
+    _closeall();
+    SDL_Quit();
+    char command[128];
+    snprintf(command, sizeof command, "rm -rf '%s'", saves);
+    assert(!system(command));
+    assert(!setenv("POPULOUS_SAVE_DIR", "/nonexistent-populous-saves", 1));
+}
+
+/* A .GAM that must be rejected: 0, the A4, the assets and the start untouched. */
+static void soak_reject_save(const uint8_t *bytes, size_t size)
+{
+    static uint8_t before[sizeof prg_a4_area];
+    memcpy(before, prg_a4_area, sizeof before);
+    GraphicsAssets *assets = game_assets;
+    StartSelection start = current_start;
+    int live = live_allocations;
+    save_write("BAD.GAM", bytes, size);
+    assert(!core_load_game("BAD"));
+    assert(!memcmp(before, prg_a4_area, sizeof before) && game_assets == assets &&
+           current_start.kind == start.kind && current_start.number == start.number && live_allocations == live);
+}
+/* A level.dat or LAND that must be rejected by an original start. */
+static void soak_reject_start(StartSelection start)
+{
+    static uint8_t before[sizeof prg_a4_area];
+    memcpy(before, prg_a4_area, sizeof before);
+    GraphicsAssets *assets = game_assets;
+    assert(!game_reset_start(start));
+    assert(!memcmp(before, prg_a4_area, sizeof before) && game_assets == assets);
+}
+static void soak_write(const char *directory, const char *name, const uint8_t *bytes, size_t size)
+{
+    char path[4200];
+    snprintf(path, sizeof path, "%s/%s", directory, name);
+    FILE *out = fopen(path, "wb");
+    assert(out && (!size || fwrite(bytes, 1, size, out) == size) && !fclose(out));
+}
+static size_t soak_read(const char *directory, const char *name, uint8_t *bytes, size_t size)
+{
+    char path[4200];
+    snprintf(path, sizeof path, "%s/%s", directory, name);
+    FILE *in = fopen(path, "rb");
+    assert(in);
+    size_t count = fread(bytes, 1, size, in);
+    fclose(in);
+    return count;
+}
+
+/* --soak-files: malformed .GAM, LAND and level.dat files. */
+static void test_soak_files(void)
+{
+    assert(mkdtemp(save_directory) && !setenv("POPULOUS_SAVE_DIR", save_directory, 1));
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    StartSelection start = soak_start_for_terrain(1);
+    assert(game_reset_start(start));
+    for (int tick = 0; tick < 200; ++tick) game_tick();
+    assert(core_save_game("GOOD"));
+    static uint8_t good[CORE_SAVE_SIZE * 2], bad[CORE_SAVE_SIZE * 2];
+    assert(save_read("GOOD.GAM", good, sizeof good) == CORE_SAVE_SIZE);
+    assert(game_reset_start(soak_start_for_terrain(0)));
+    for (int tick = 0; tick < 50; ++tick) game_tick();
+    /* Truncated at every field boundary of every region, and every 61st byte. */
+    long rejected = 0;
+    size_t boundary = 4;
+    for (size_t r = 0; r <= sizeof core_save_regions / sizeof *core_save_regions; ++r) {
+        size_t end = r < sizeof core_save_regions / sizeof *core_save_regions ? boundary + (size_t)core_save_regions[r].size : CORE_SAVE_SIZE;
+        for (size_t at = boundary; at <= end && at < CORE_SAVE_SIZE; ++at) {
+            int is_pointer = 0, unit = r < sizeof core_save_regions / sizeof *core_save_regions ?
+                core_save_unit(core_save_regions[r].kind, (int)(at - boundary), &is_pointer) : 1;
+            if (at == boundary || at == end || (at - boundary) % 61 == 0 || unit != 1 || is_pointer) {
+                soak_reject_save(good, at); ++rejected;
+                if (unit > 1 && at + 1 < CORE_SAVE_SIZE) { soak_reject_save(good, at + 1); ++rejected; }
+            }
+            if (unit > 1) at += (size_t)unit - 1;
+        }
+        boundary = end;
+    }
+    static const size_t sizes[] = {0, 1, 2, 3, CORE_SAVE_SIZE - 1, CORE_SAVE_SIZE + 1, CORE_SAVE_SIZE + 4096, 2 * CORE_SAVE_SIZE};
+    for (size_t k = 0; k < sizeof sizes / sizeof *sizes; ++k) {
+        memcpy(bad, good, CORE_SAVE_SIZE);
+        memset(bad + CORE_SAVE_SIZE, 0, sizeof bad - CORE_SAVE_SIZE);
+        soak_reject_save(bad, sizes[k]); ++rejected;
+    }
+    /* Wrong signature, wrong checksum, player 2, landscapes 4 and 0xffff. */
+    memcpy(bad, good, CORE_SAVE_SIZE); bad[0] ^= 1; soak_reject_save(bad, CORE_SAVE_SIZE);
+    memcpy(bad, good, CORE_SAVE_SIZE); bad[4 + 100] ^= 0x40; soak_reject_save(bad, CORE_SAVE_SIZE);
+    memcpy(bad, good, CORE_SAVE_SIZE); bad[CORE_SAVE_SIZE - 1] ^= 1; soak_reject_save(bad, CORE_SAVE_SIZE);
+    memcpy(bad, good, CORE_SAVE_SIZE); bad[CORE_SAVE_SCALARS_AT + 7] = 2; soak_reject_save(bad, CORE_SAVE_SIZE);
+    memcpy(bad, good, CORE_SAVE_SIZE); bad[CORE_SAVE_SCALARS_AT + 9] = 4; soak_reject_save(bad, CORE_SAVE_SIZE);
+    memcpy(bad, good, CORE_SAVE_SIZE); bad[CORE_SAVE_SCALARS_AT + 8] = bad[CORE_SAVE_SCALARS_AT + 9] = 0xff;
+    soak_reject_save(bad, CORE_SAVE_SIZE);
+    rejected += 6;
+    /* Random bytes: the signature fails. */
+    soak_seed = 0x1234567u;
+    for (int k = 0; k < 64; ++k, ++rejected) {
+        for (size_t at = 0; at < CORE_SAVE_SIZE; ++at) bad[at] = (uint8_t)soak_random();
+        soak_reject_save(bad, k % 2 ? CORE_SAVE_SIZE : soak_random() % (CORE_SAVE_SIZE + 64));
+    }
+    /* Random bytes with a valid signature, player, landscape and checksum:
+     * the original's _load_game takes these too (it checks only the
+     * signature, CMPI.L #$ffffb615 asm:17453); the port must load and keep running
+     * without a host fault whatever the peeps and maps hold. */
+    for (int k = 0; k < 24; ++k) {
+        for (size_t at = 0; at < CORE_SAVE_SIZE; ++at) bad[at] = (uint8_t)soak_random();
+        memcpy(bad, good, 4);
+        bad[CORE_SAVE_SCALARS_AT + 6] = 0; bad[CORE_SAVE_SCALARS_AT + 7] = (uint8_t)(k & 1);
+        bad[CORE_SAVE_SCALARS_AT + 8] = 0; bad[CORE_SAVE_SCALARS_AT + 9] = (uint8_t)(k % 4);
+        uint16_t sum = core_save_checksum(bad);
+        bad[CORE_SAVE_SIZE - 2] = (uint8_t)(sum >> 8); bad[CORE_SAVE_SIZE - 1] = (uint8_t)sum;
+        save_write("NOISE.GAM", bad, CORE_SAVE_SIZE);
+        assert(core_load_game("NOISE") && ground_in == k % 4 && player == (k & 1));
+        SDL_SetWindowSize(prg_screen->window, 640, 512);
+        for (int tick = 0; tick < 300 && !core_result; ++tick) main_loop_step();
+        if (core_result && !core_end_shown) core_enter_end();
+        game_render();
+        assert(no_peeps >= 0 && no_peeps <= 208);
+        assert(game_reset_start(soak_start_for_terrain(0)));
+    }
+    printf("soak files: %ld malformed .GAM files rejected, 24 noise saves loaded and played\n", rejected);
+    save_remove("GOOD.GAM"); save_remove("BAD.GAM"); save_remove("NOISE.GAM");
+    assert(!rmdir(save_directory));
+
+    /* LAND: a malformed editor LAND4 is the original's failed load: the
+     * INSERT DISK message (asm:16527-16533), old rules and graphics kept,
+     * _ground_in already 4; CANCEL closes it. */
+    char *data = strdup(getenv("POPULOUS_DATA_DIR")), directory[] = "/tmp/populous-soak-files-XXXXXX";
+    assert(data && mkdtemp(directory));
+    static uint8_t land[LAND_FILE_SIZE + 64];
+    assert(soak_read(data, "land0", land, sizeof land) == LAND_FILE_SIZE);
+    static uint8_t level[LEVEL_FILE_SIZE + 16], land_copy[LAND_FILE_SIZE];
+    assert(soak_read(data, "level.dat", level, sizeof level) == LEVEL_FILE_SIZE);
+    for (int terrain = 0; terrain < 4; ++terrain) {
+        char name[16];
+        snprintf(name, sizeof name, "land%d", terrain);
+        assert(soak_read(data, name, land_copy, sizeof land_copy) == LAND_FILE_SIZE);
+        soak_write(directory, name, land_copy, LAND_FILE_SIZE);
+    }
+    soak_write(directory, "level.dat", level, LEVEL_FILE_SIZE);
+    assert(!setenv("POPULOUS_DATA_DIR", directory, 1));
+    static const size_t land_sizes[] = {0, 1, 95, 96, 113, 114, LAND_FILE_SIZE - 1, LAND_FILE_SIZE + 1, LAND_FILE_SIZE + 64};
+    for (size_t k = 0; k <= sizeof land_sizes / sizeof *land_sizes; ++k) {
+        assert(game_reset_start(start));
+        int ground = ground_in;
+        uint8_t colours[32];
+        memcpy(colours, map_colour_data, sizeof colours);
+        GraphicsAssets *assets = game_assets;
+        if (k < sizeof land_sizes / sizeof *land_sizes) soak_write(directory, "land4", land, land_sizes[k]);
+        else { char path[4200]; snprintf(path, sizeof path, "%s/land4", directory); mkdir(path, 0700); }
+        paint_map = 1;
+        paint_key(SDLK_5, 0);
+        game_tick();
+        assert(ground_in == 4 && core_disk_message == CORE_DISK_GROUND && game_assets == assets &&
+               !memcmp(colours, map_colour_data, sizeof colours));
+        editor_disk_click(0x110, 0x5c);   /* CANCEL */
+        assert(core_disk_message == CORE_DISK_NONE && ground_in == 4 && game_assets == assets);
+        (void)ground;
+        char path[4200];
+        snprintf(path, sizeof path, "%s/land4", directory);
+        if (k < sizeof land_sizes / sizeof *land_sizes) unlink(path); else rmdir(path);
+    }
+    /* A LAND of the right size whose sprite set is out of range or whose
+     * blocks are noise: noise blocks decode (every bit pattern is a pixel),
+     * the bad sprite set is refused like a missing file. */
+    for (int k = 0; k < 8; ++k) {
+        assert(game_reset_start(start));
+        for (size_t at = 0; at < LAND_FILE_SIZE; ++at) land[at] = (uint8_t)soak_random();
+        land[0] = land[1] = 0;
+        soak_write(directory, "land4", land, LAND_FILE_SIZE);
+        paint_map = 1;
+        paint_key(SDLK_5, 0);
+        game_tick();
+        assert(ground_in == 4);
+        if (core_disk_message) editor_disk_click(0x110, 0x5c);
+        assert(core_disk_message == CORE_DISK_NONE);
+        paint_map = 0;
+        for (int tick = 0; tick < 100; ++tick) main_loop_step();
+        char path[4200];
+        snprintf(path, sizeof path, "%s/land4", directory);
+        unlink(path);
+    }
+    paint_map = 0;
+
+    /* level.dat: missing, empty, short, long, a directory: the start is refused
+     * with the A4 untouched; the world screen shows INSERT DISK (asm:12369-12375). */
+    assert(game_reset_start((StartSelection){START_ORIGINAL, 1}));
+    static const size_t level_sizes[] = {0, 1, 9, 10, LEVEL_FILE_SIZE - 1, LEVEL_FILE_SIZE + 1, LEVEL_FILE_SIZE + 16};
+    char level_path[4200];
+    snprintf(level_path, sizeof level_path, "%s/level.dat", directory);
+    for (size_t k = 0; k <= sizeof level_sizes / sizeof *level_sizes + 1; ++k) {
+        unlink(level_path);
+        if (k < sizeof level_sizes / sizeof *level_sizes) soak_write(directory, "level.dat", level, level_sizes[k]);
+        else if (k == sizeof level_sizes / sizeof *level_sizes) assert(!mkdir(level_path, 0700));
+        soak_reject_start((StartSelection){START_ORIGINAL, 1});
+        /* _show_world: a failed Open is INSERT DISK (asm:12369-12375); a
+         * short ___Read keeps the old _conquest bytes (core_world_read). */
+        core_message[0] = 0;
+        core_world_open(CORE_WORLD_OPTIONS);
+        struct stat status;
+        int opens = !stat(level_path, &status) && S_ISREG(status.st_mode);
+        assert(opens ? core_disk_message == CORE_DISK_NONE && core_world.shown : core_disk_message == CORE_DISK_WORLD);
+        core_disk_message = CORE_DISK_NONE;
+        core_req.kind = CORE_REQ_NONE;
+        rmdir(level_path);
+    }
+    /* Noise of the right size, terrain bytes kept to 0..3 (the parser
+     * refuses the whole file otherwise): the start either plays or is
+     * refused cleanly (zero speed or group, over-capacity population,
+     * too little placement land: the port's documented refusals). */
+    long started = 0;
+    for (int k = 0; k < 16; ++k) {
+        for (size_t at = 0; at < LEVEL_FILE_SIZE; ++at) level[at] = (uint8_t)soak_random();
+        for (size_t at = 5; at < LEVEL_FILE_SIZE; at += 10) level[at] &= 3;
+        if (k & 1) for (size_t at = 6; at < LEVEL_FILE_SIZE; at += 10) level[at] = (uint8_t)(level[at] % 24 + 1), level[at + 1] = (uint8_t)(level[at + 1] % 24 + 1);
+        unlink(level_path);
+        soak_write(directory, "level.dat", level, LEVEL_FILE_SIZE);
+        static uint8_t before[sizeof prg_a4_area];
+        memcpy(before, prg_a4_area, sizeof before);
+        if (!game_reset_start((StartSelection){START_ORIGINAL, (int)(soak_random() % LEVEL_COUNT)}))
+            assert(!memcmp(before, prg_a4_area, sizeof before));
+        else {
+            ++started;
+            for (int tick = 0; tick < 200 && !core_result; ++tick) main_loop_step();
+        }
+    }
+    printf("soak files: %ld of 16 noise level.dat starts played\n", started);
+    for (int terrain = 0; terrain < 4; ++terrain) {
+        char path[4200];
+        snprintf(path, sizeof path, "%s/land%d", directory, terrain);
+        unlink(path);
+    }
+    unlink(level_path);
+    assert(!rmdir(directory));
+    assert(!setenv("POPULOUS_DATA_DIR", data, 1));
+    free(data);
+    _closeall();
+    SDL_Quit();
+    assert(!setenv("POPULOUS_SAVE_DIR", "/nonexistent-populous-saves", 1));
+}
+
+/* Host allocation hooks onto the same failure counter as the PRG buffers.
+ * A refused sound bank is remembered: _start_game ignores ___load_sound's
+ * result (asm:13970-13972), so the game then runs silent with rc 0. */
+static int soak_audio_refused;
+static void *soak_audio_calloc(size_t count, size_t size)
+{
+    void *memory = checked_calloc(count, size);
+    if (!memory) soak_audio_refused = 1;
+    return memory;
+}
+static void soak_hooks(int on)
+{
+    graphics_alloc_hook = on ? checked_calloc : NULL;
+    graphics_free_hook = on ? checked_free : NULL;
+    audio_alloc_hook = on ? soak_audio_calloc : NULL;
+    audio_free_hook = on ? checked_free : NULL;
+}
+/* Copy an asset tree (pixels/ and raw/) so files can be removed one by one. */
+static void soak_copy_tree(const char *from, const char *to)
+{
+    char command[8800];
+    snprintf(command, sizeof command, "cp -R '%s/pixels' '%s/raw' '%s/' 2>/dev/null; mkdir -p '%s/raw'", from, from, to, to);
+    assert(!system(command));
+}
+
+/* --soak-resources: missing files, unreadable directories, failed host
+ * allocations: each start is refused with the A4 untouched and no block
+ * left; a full prg_main run fails cleanly at every allocation. */
+static void test_soak_resources(void)
+{
+    soak_hooks(1);   /* before the first block, so every free is counted */
+    assert(live_allocations == 0);
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    char *assets_before = strdup(getenv("POPULOUS_ASSET_DIR")), *data_before = strdup(getenv("POPULOUS_DATA_DIR"));
+    char tree[] = "/tmp/populous-soak-assets-XXXXXX", raw[4200], path[4300], moved[4400];
+    assert(assets_before && data_before && mkdtemp(tree));
+    soak_copy_tree(assets_before, tree);
+    snprintf(raw, sizeof raw, "%s/raw", tree);
+    /* The synthetic fixture keeps its LAND files in the data directory. */
+    if (!soak_real()) {
+        char command[8800];
+        snprintf(command, sizeof command, "cp '%s'/land? '%s/'", data_before, raw);
+        assert(!system(command));
+    }
+    assert(!setenv("POPULOUS_ASSET_DIR", tree, 1) && !setenv("POPULOUS_DATA_DIR", raw, 1));
+    StartSelection start = soak_start_for_terrain(0);
+    assert(game_reset_start(start));
+    static const char *const files[] = {"pixels/qaz.pic.indices.u8", "pixels/land0.indices.u8", "pixels/land0.keep.u8",
+        "pixels/sprites0.dat.indices.u8", "pixels/sprites0.dat.keep.u8", "raw/land0", "pixels"};
+    for (size_t k = 0; k < sizeof files / sizeof *files; ++k) {
+        snprintf(path, sizeof path, "%s/%s", tree, files[k]);
+        snprintf(moved, sizeof moved, "%s.away", path);
+        assert(!rename(path, moved));
+        int live = live_allocations;
+        soak_reject_start(start);
+        assert(live_allocations == live);
+        assert(!rename(moved, path));
+        assert(game_reset_start(start));
+    }
+    if (geteuid()) {   /* root reads through mode 0 */
+        static const char *const directories[] = {"pixels", "raw", ""};
+        for (size_t k = 0; k < sizeof directories / sizeof *directories; ++k) {
+            snprintf(path, sizeof path, "%s/%s", tree, directories[k]);
+            assert(!chmod(path, 0));
+            soak_reject_start(start);
+            assert(!chmod(path, 0700));
+            assert(game_reset_start(start));
+        }
+    } else puts("soak resources: running as root, unreadable directories skipped");
+    /* Failed host allocations in the start and a sound bank. */
+    assert(game_reset_start(start));
+    int baseline = live_allocations, failures = 0;
+    for (int failed = 1; ; ++failed) {
+        allocation_calls = 0; fail_allocation = failed;
+        static uint8_t before[sizeof prg_a4_area];
+        memcpy(before, prg_a4_area, sizeof before);
+        GraphicsAssets *assets = game_assets;
+        int ok = game_reset_start(start);
+        fail_allocation = 0;
+        if (ok) break;
+        ++failures;
+        assert(!memcmp(before, prg_a4_area, sizeof before) && game_assets == assets && live_allocations == baseline);
+    }
+    printf("soak resources: game start refused cleanly at %d failed allocations\n", failures);
+    allocation_calls = 0; fail_allocation = 1;
+    assert(core_load_sound("gmusic1") == -1 && live_allocations == baseline);
+    allocation_calls = 0; fail_allocation = 2;
+    assert(core_load_sound("gmusic1") == -1 && live_allocations == baseline);
+    fail_allocation = 0;
+    assert(!core_load_sound("gmusic1"));
+    core_free_all_sounds();
+    assert(live_allocations == baseline);
+    _closeall();
+    SDL_Quit();
+    /* prg_main end to end: fail each allocation in turn until a run gets
+     * through to the Escape; every run returns and leaves nothing. */
+    char *arguments[] = {"populous", "0", NULL};
+    if (start.kind == START_ORIGINAL) arguments[1] = "--level", arguments[2] = NULL;
+    char number[16];
+    char *level_arguments[] = {"populous", "--level", number, NULL};
+    snprintf(number, sizeof number, "%d", start.number);
+    g_argc = start.kind == START_ORIGINAL ? 3 : 2;
+    g_argv = start.kind == START_ORIGINAL ? level_arguments : arguments;
+    assert(live_allocations == 0);
+    int runs = 0, silent = 0;
+    for (int failed = 1; ; ++failed, ++runs) {
+        assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+        SDL_Event quit = {.type = SDL_KEYDOWN};
+        quit.key.keysym.sym = SDLK_ESCAPE;
+        assert(SDL_PushEvent(&quit) == 1);
+        allocation_calls = 0; fail_allocation = failed; soak_audio_refused = 0;
+        prg_main();
+        int calls = allocation_calls;
+        fail_allocation = 0;
+        assert(prg_screen == NULL && live_allocations == 0);
+        SDL_Quit();
+        if (failed > calls) { assert(prg_exit_status() == 0); break; }
+        if (soak_audio_refused) { assert(prg_exit_status() == 0); ++silent; continue; }
+        assert(prg_exit_status() != 0);
+    }
+    printf("soak resources: prg_main failed cleanly at each of %d allocations (%d sound-bank refusals ran silent)\n", runs, silent);
+    g_argc = 0; g_argv = NULL;
+    soak_hooks(0);
+    assert(!setenv("POPULOUS_ASSET_DIR", assets_before, 1) && !setenv("POPULOUS_DATA_DIR", data_before, 1));
+    char command[4200];
+    snprintf(command, sizeof command, "chmod -R u+rwx '%s'; rm -rf '%s'", tree, tree);
+    assert(!system(command));
+    free(assets_before); free(data_before);
+}
+
+/* --soak-cycles: 200 reset/play/save/load cycles over several starts:
+ * identical A4 hashes for identical inputs and no growth in live blocks. */
+static void test_soak_cycles(int cycles)
+{
+    assert(mkdtemp(save_directory) && !setenv("POPULOUS_SAVE_DIR", save_directory, 1));
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    soak_hooks(1);
+    enum { STARTS = 4 };
+    StartSelection starts[STARTS];
+    for (int k = 0; k < STARTS; ++k) starts[k] = soak_start_for_terrain(k);
+    uint64_t played[STARTS] = {0}, loaded[STARTS] = {0};
+    int live = -1;
+    for (int cycle = 0; cycle < cycles; ++cycle) {
+        int k = cycle % STARTS;
+        assert(game_reset_start(starts[k]));
+        SDL_SetWindowSize(prg_screen->window, 640, 512);
+        for (int tick = 0; tick < 40; ++tick) main_loop_step();
+        uint64_t hash = soak_hash();
+        assert(core_save_game("CYCLE"));
+        if (cycle < STARTS) played[k] = hash; else assert(played[k] == hash);
+        assert(game_reset_start(starts[(k + 1) % STARTS]));
+        assert(core_load_game("CYCLE"));
+        for (int tick = 0; tick < 10; ++tick) main_loop_step();
+        hash = soak_hash();
+        if (cycle < STARTS) loaded[k] = hash; else assert(loaded[k] == hash);
+        if (cycle == STARTS) live = live_allocations;
+        if (cycle > STARTS) assert(live_allocations == live);
+    }
+    printf("soak cycles: %d reset/save/load cycles, %d live blocks throughout\n", cycles, live);
+    save_remove("CYCLE.GAM");
+    assert(!rmdir(save_directory));
+    _closeall();
+    soak_hooks(0);
+    SDL_Quit();
+    assert(!setenv("POPULOUS_SAVE_DIR", "/nonexistent-populous-saves", 1));
+}
+
+/* --soak-exit: SDL_QUIT and Escape. prg_main from every boot screen
+ * (direct level, custom landscape, world screen, tutorial, serial host
+ * waiting) returns 0 and frees everything; inside the game every screen
+ * (each requester, the debug requester, the disk message, the lord, the
+ * end screen) hands the quit to the main loop's only exit test, prg_quit
+ * after ___keyboard (02_rules.c _animate); the launcher's load.pic choice
+ * and intro return 0 with SDL shut down. */
+static void soak_quit_event(int escape)
+{
+    SDL_Event event;
+    memset(&event, 0, sizeof event);
+    event.type = escape ? SDL_KEYDOWN : SDL_QUIT;
+    if (escape) event.key.keysym.sym = SDLK_ESCAPE;
+    assert(SDL_PushEvent(&event) == 1);
+}
+static void test_soak_exit(void)
+{
+    soak_hooks(1);
+    assert(live_allocations == 0);
+    StartSelection start = soak_start_for_terrain(0);
+    char number[16];
+    snprintf(number, sizeof number, "%d", start.number);
+    char *direct[] = {"populous", start.kind == START_ORIGINAL ? "--level" : number, number, NULL};
+    char port[16];   /* --host takes 1..65535 */
+    snprintf(port, sizeof port, "%d", 20000 + (int)(getpid() % 20000));
+    char *host[] = {"populous", "--host", port, NULL};
+    char *bare[] = {"populous", NULL};
+    struct { char **argv; int argc, boot; const char *what; } boots[] = {
+        {direct, start.kind == START_ORIGINAL ? 3 : 2, 0, "game"},
+        {bare, 1, 1, "custom landscape"}, {bare, 1, 2, "world screen"}, {bare, 1, 3, "tutorial"},
+        {host, 3, 0, "serial waiting"}};
+    for (size_t k = 0; k < sizeof boots / sizeof *boots; ++k)
+        for (int escape = 0; escape < 2; ++escape) {
+            assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+            g_argc = boots[k].argc; g_argv = boots[k].argv; g_start_of_game = boots[k].boot;
+            soak_quit_event(escape);
+            prg_main();
+            assert(prg_exit_status() == 0 && prg_screen == NULL && live_allocations == 0);
+            SDL_Quit();
+            printf("soak exit: %s, %s: rc 0\n", boots[k].what, escape ? "Escape" : "SDL_QUIT");
+        }
+    g_argc = 0; g_argv = NULL; g_start_of_game = 0;
+    /* In-game screens. */
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    for (int screen = 0; screen < 12; ++screen)
+        for (int escape = 0; escape < 2; ++escape) {
+            assert(game_reset_start(start));
+            switch (screen) {
+            case 0: break;
+            case 1: core_options_open(0); break;
+            case 2: core_options_open(0); core_req.kind = CORE_REQ_GAME; break;
+            case 3: core_file_open(0); break;
+            case 4: core_file_open(1); break;
+            case 5: core_world_open(CORE_WORLD_OPTIONS); break;
+            case 6: ___display_debug(); break;
+            case 7: core_two_open(0, CORE_TWO_FROM_OPTIONS); break;
+            case 8: paint_map = 1; core_load_ground(8); paint_map = 0; break;
+            case 9: core_result = 1; core_enter_end(); break;
+            case 10: core_result = 2; core_enter_end(); break;
+            case 11: core_lord_open(0, 5, 0); break;
+            }
+            int kind = core_req.kind, disk = core_disk_message;
+            if (!(screen == 0 || kind || disk || core_end_shown || core_lord.shown)) fprintf(stderr, "soak exit: screen %d did not open\n", screen);
+            assert(screen == 0 || kind || disk || core_end_shown || core_lord.shown);
+            soak_quit_event(escape);
+            /* Two main-loop input passes: SDL (>= 2.24) ends a poll batch at
+             * its sentinel, which a pass that stopped at an earlier quit
+             * left queued, so the next pass may see the event one frame later. */
+            for (int pass = 0; pass < 2 && !prg_quit; ++pass) ___keyboard();
+            if (!prg_quit) fprintf(stderr, "soak exit: screen %d (kind %d disk %d) ignored %s\n", screen, kind, disk, escape ? "Escape" : "SDL_QUIT");
+            assert(prg_quit);
+            prg_quit = 0;
+            core_req.kind = CORE_REQ_NONE; core_disk_message = CORE_DISK_NONE;
+            core_lord.shown = 0; core_end_shown = 0; core_result = 0;
+            (void)disk;
+        }
+    _closeall();
+    assert(live_allocations == 0 && !prg_screen);
+    SDL_Quit();
+    puts("soak exit: every in-game screen hands Escape and SDL_QUIT to the main loop");
+    soak_hooks(0);
+    /* Launcher: the load.pic choice, and the intro after a click. */
+    for (int intro = 0; intro < 2; ++intro)
+        for (int escape = 0; escape < 2; ++escape) {
+            assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+            if (intro) {
+                SDL_Event click = {.type = SDL_MOUSEBUTTONDOWN};
+                click.button.button = SDL_BUTTON_LEFT;
+                click.button.x = 10; click.button.y = 10;
+                assert(SDL_PushEvent(&click) == 1);
+            }
+            soak_quit_event(escape);
+            char *arguments[] = {"populous", NULL};
+            assert(launcher_main(1, arguments) == 0);
+            assert(!SDL_WasInit(0) && !prg_screen && !screen);
+            printf("soak exit: launcher %s, %s: rc 0\n", intro ? "intro" : "choice", escape ? "Escape" : "SDL_QUIT");
+        }
+}
+
 int main(int argc, char **argv)
 {
     /* Hermetic save drawer; test_save_load uses its own temporary one. */
     setenv("POPULOUS_SAVE_DIR", "/nonexistent-populous-saves", 1);
     /* Shake frames are checked in test_quake_shake; elsewhere skip the 20 ms vblanks. */
     core_quake_delay = no_quake_delay;
+
+    /* Robustness soak selectors (make test-soak); never in the default suite. */
+    if (argc >= 2 && !strncmp(argv[1], "--soak", 6)) {
+        const char *which = argv[1] + 6;
+        int amount = argc == 3 ? atoi(argv[2]) : 0, all = !*which;
+        soak_prepare();
+        if (all || !strcmp(which, "-long")) test_soak_long(amount > 0 ? amount : 6000);
+        if (all || !strcmp(which, "-terrain")) test_soak_terrain();
+        if (all || !strcmp(which, "-fuzz")) test_soak_fuzz(amount > 0 ? amount : 20000);
+        if (all || !strcmp(which, "-files")) test_soak_files();
+        if (all || !strcmp(which, "-resources")) test_soak_resources();
+        if (all || !strcmp(which, "-cycles")) test_soak_cycles(amount > 0 ? amount : 200);
+        if (all || !strcmp(which, "-exit")) test_soak_exit();
+        soak_cleanup();
+        printf("soak%s: PASS\n", which);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--make-map-word-average")) {
         test_make_map_word_average();
         return 0;

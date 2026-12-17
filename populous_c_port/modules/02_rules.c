@@ -2925,9 +2925,15 @@ static void _move_mana(void)
     int x = 0x137, y = 0x57;
     if (step <= 9) {
         if (!step) step = 1;
-        int32_t low = (int32_t)mana_value_table(step-1), high = (int32_t)mana_value_table(step);
-        int eighth = high != low ? (int)(int16_t)((mana - low) * 8 / (high - low)) : 0;
-        x = (step-1)*16 + eighth*2 + 0xa0; y = (step-1)*8 + eighth + 8;
+        /* SUB.L, ASL.L #3 and SUB.L wrap in 32 bits; ___divs (_divs
+         * asm:23385-23404, magnitudes then sign) keeps the low word
+         * (asm:3196-3211); x/y are ASL.W/ADD.W words (asm:3212-3225).
+         * Host bound: equal table steps would trap in DIVU (zero divide). */
+        uint32_t low = mana_value_table(step-1), high = mana_value_table(step);
+        int32_t dividend = (int32_t)(((uint32_t)mana - low) << 3), divisor = (int32_t)(high - low);
+        int16_t eighth = !divisor ? 0 : divisor == -1 ? (int16_t)(0u - (uint32_t)dividend)
+                                                      : (int16_t)(dividend / divisor);
+        x = (int16_t)((step-1)*16 + eighth*2 + 0xa0); y = (int16_t)((step-1)*8 + eighth + 8);
     }
     graphics_blit(game_pixels,64000,320,200,graphics_sprites(game_assets),69,x,y);
 }

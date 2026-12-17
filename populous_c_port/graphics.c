@@ -18,6 +18,15 @@ const uint16_t graphics_palette[16] = {
     0xa00,0xa60,0xaa0,0x4a0,0x280,0x262,0x248,0x26c
 };
 
+/* Test-only allocation hooks (tests/test_game.c --soak-resources injects
+ * failures and counts live blocks); NULL means the C library. */
+void *(*graphics_alloc_hook)(size_t count, size_t size);
+void (*graphics_free_hook)(void *memory);
+static void *graphics_calloc(size_t count, size_t size)
+{ return graphics_alloc_hook ? graphics_alloc_hook(count,size) : calloc(count,size); }
+static void graphics_release(void *memory)
+{ if (graphics_free_hook) graphics_free_hook(memory); else free(memory); }
+
 static int read_pixels(int directory, const char *name, uint8_t *out,
                        size_t minimum, size_t maximum, size_t multiple,
                        unsigned limit, size_t *length)
@@ -56,7 +65,7 @@ GraphicsAssets *graphics_load(const char *root, unsigned land, unsigned sprites,
     directory = openat(root_fd,"pixels",O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     close(root_fd);
     if (directory < 0) goto failed;
-    assets = calloc(1,sizeof *assets);
+    assets = graphics_calloc(1,sizeof *assets);
     if (!assets) goto failed;
     snprintf(name,sizeof name,"qaz.pic.indices.u8");
     if (!read_pixels(directory,name,assets->background,64000,64000,1,15,NULL)) goto failed;
@@ -81,7 +90,7 @@ GraphicsAssets *graphics_load(const char *root, unsigned land, unsigned sprites,
     return assets;
 failed:
     if (directory >= 0) close(directory);
-    free(assets);
+    graphics_release(assets);
     if (error && error_size) snprintf(error,error_size,"missing/invalid %s (size, index or mask); set POPULOUS_ASSET_DIR to an extract_assets.py export",name);
     return NULL;
 }
@@ -105,7 +114,7 @@ int graphics_decode_land(const uint8_t *blk, size_t size, uint8_t *indices, uint
     return 1;
 }
 
-void graphics_free(GraphicsAssets *assets) { free(assets); }
+void graphics_free(GraphicsAssets *assets) { graphics_release(assets); }
 GraphicsSheet graphics_land(const GraphicsAssets *assets)
 {
     return assets ? (GraphicsSheet){assets->land_indices,assets->land_keep,GFX_LAND_PIXELS,32,24} : (GraphicsSheet){0};

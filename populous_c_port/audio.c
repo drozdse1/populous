@@ -196,10 +196,18 @@ static int fail(char *error, size_t size, const char *text)
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static uint32_t be32(const uint8_t *p) { return (uint32_t)be16(p) << 16 | be16(p+2); }
 
+/* Test-only allocation hooks (tests/test_game.c --soak-resources); NULL
+ * means the C library. A hooked sample buffer is zeroed, which the parse
+ * overwrites in full anyway. */
+void *(*audio_alloc_hook)(size_t count, size_t size);
+void (*audio_free_hook)(void *memory);
+static void audio_release(void *memory)
+{ if (audio_free_hook) audio_free_hook(memory); else free(memory); }
+
 void audio_bank_free(AudioBank *bank)
 {
     if (!bank) return;
-    free(bank->kit); free(bank->samples);
+    audio_release(bank->kit); audio_release(bank->samples);
     memset(bank, 0, sizeof *bank);
 }
 
@@ -241,8 +249,9 @@ int audio_bank_parse(AudioBank *bank, const uint8_t *data, size_t size, char *er
     if (offset > b.sample_length) return fail(error, error_size, "sample lengths exceed all_sample_length");
     NEED((size_t)b.sample_length + 2);
     if (at + b.sample_length + 2 != size) return fail(error, error_size, "unexpected sound file size");
-    b.kit = calloc(b.kit_count ? b.kit_count : 1, sizeof *b.kit);
-    b.samples = malloc(b.sample_length ? b.sample_length : 1);
+    size_t kits = b.kit_count ? b.kit_count : 1, bytes = b.sample_length ? b.sample_length : 1;
+    b.kit = audio_alloc_hook ? audio_alloc_hook(kits, sizeof *b.kit) : calloc(kits, sizeof *b.kit);
+    b.samples = audio_alloc_hook ? audio_alloc_hook(1, bytes) : malloc(bytes);
     if (!b.kit || !b.samples) { audio_bank_free(&b); return fail(error, error_size, "out of memory"); }
     memcpy(b.samples, data + at, b.sample_length);
     for (int k = 0; k < b.kit_count; ++k) {

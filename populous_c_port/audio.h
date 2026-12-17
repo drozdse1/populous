@@ -77,5 +77,8 @@ typedef struct AudioBank {
 
 int  audio_bank_parse(AudioBank *bank, const uint8_t *data, size_t size, char *error, size_t error_size);
 void audio_bank_free(AudioBank *bank);
+/* Test-only allocation hooks for audio_bank_parse/audio_bank_free; NULL = C library. */
+extern void *(*audio_alloc_hook)(size_t count, size_t size);
+extern void (*audio_free_hook)(void *memory);
 
 #endif

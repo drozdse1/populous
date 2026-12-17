@@ -64,7 +64,8 @@ ordinary `_where_do_i_go`/magnet navigation, settlement growth/mana/splitting,
 ordinary `_do_battle`/`_battle_over`, joining, water loss and vertex sculpting.
 Source labels and assembly ranges appear beside each implementation. The
 opponent uses the same settlement/exploration rules, not timer-created units.
-Original computer power/auto-level logic remains unsupported; sub-cell
+The computer player (`_devil_effect`/`_do_computer_effect`, asm:9300-9600)
+is ported (see the AI section); sub-cell
 movement interpolation follows `_move_sprite` (see the renderer section). The eight positional scenarios remain flat
 synthetic plots; `--level` instead uses the assembly-derived original generator.
 Merge helpers cap population at 32000; general mana helpers clamp to -250..1999999.
@@ -695,8 +696,8 @@ Host deviations: heading presence tests all four host reference bytes (the
 original TST.W/TST.L a pointer); dead, foreign or out-of-pool slots and a
 map_who cell that is neither +8 nor (walking) +8-+$A are skipped; frames past
 the 143-frame sheet are queued but not drawn; invalid battle frames keep the
-138/139 fallback. `_ok_to_build` is computed but `_sculpt` does not consume it
-yet. The synthetic start (`_place_first_people`) leaves +$C at 255, so new
+138/139 fallback. `_sculpt` reads the last frame's `_ok_to_build`
+(asm:7307-7314, `core_sculpt_visible`). The synthetic start (`_place_first_people`) leaves +$C at 255, so new
 walkers appear after their first `_set_frame` tick.
 Battle updates now advance the original three-frame cycles: 70-72 for ordinary
 combat, 130-132 or 134-136 for one headed participant (by its owner), and 138-140
@@ -2202,6 +2203,35 @@ This acceptance covers the bounded intermediate port, not complete original-rule
 fidelity or a human-tested winning strategy. Synthetic starts and unsupported
 features listed above remain intentional limitations.
 
+### Robustness soak
+
+`make test-soak` (part of `test-sanitize`) runs `tests/test_game_sanitize`
+with each `--soak-*` selector under its own limit `SOAK_TEST_TIMEOUT`
+(default 300s per selector; `GAME_TEST_TIMEOUT`/`TEST_TIMEOUT` are not
+involved) and `--soak-fuzz $(SOAK_FUZZ_FRAMES)` (default 4000). `--soak`
+runs all of them. Without `POPULOUS_TEST_REAL_DATA` the synthetic scenarios
+on the rule fixture play (plus `level.dat`, `gmusic1`, `gwords`, `lord.pic`
+and `mouths.pic` copied from the compiled asset export); with it, original
+levels. ASan/UBSan (with LeakSanitizer) cover writes outside the A4 or any
+other object; the selectors add:
+
+| Selector | Covers |
+| --- | --- |
+| `--soak-long [ticks]` | per landscape 0..3 two starts (original: first level on that landscape and the next one), 6000 ticks each with the `MatchScript` rescue clicks (vertex-major, every 4th tick, isometric view and minimap) and a legal key every 97 ticks (tendencies, magnet, quake, volcano, flood, knight, swamp, scrolling). Every 16 ticks: `no_peeps` 0..208, every `map_who` claim 1..208 is a live peep on that cell or its departure cell, 209..0xd0 never occurs, every live peep on 0..4096 |
+| `--soak-terrain` | landscapes 0..3 and an editor LAND4 (LAND0 with other colours, key 5 in `_paint_map`): 400 random raise/lower posts, then quake/volcano/knight/flood/swamp with full mana and permissions, play, Armageddon to the end |
+| `--soak-fuzz [frames]` | seeded SDL events through the queue and `___keyboard`: all key ranges (unmapped, F-keys incl. F9, keypad, scancode-masked, `INT_MIN`/`INT_MAX`), every button at in-window, negative, past-the-edge and `INT_MIN`/`INT_MAX` coordinates, motion, wheel, text, window sizes 1x1..16384x16384 for one frame, focus/visibility/size events, rare Escape and `SDL_QUIT` (must set `prg_quit` only); back to a running game every 1000 frames |
+| `--soak-files` | .GAM truncated at every field boundary of every region (and every 61st byte), sizes 0..3, -1, +1, +4096, double; wrong signature, checksum, player, landscape; 64 random files: all rejected with A4, assets, start and live blocks unchanged. 24 random files with a valid signature, player, landscape and checksum (the original's `_load_game` takes them, it checks only the signature, asm:17453): loaded and played 300 ticks. Malformed LAND4 (9 sizes, a directory): INSERT DISK, old rules and graphics, CANCEL; noise LAND4 of the right size plays. `level.dat` missing, empty, 1/9/10/989/991/1006 bytes, a directory: start refused, A4 unchanged; the world screen shows INSERT DISK only where `Open` fails; noise `level.dat` (terrains 0..3) plays or is refused cleanly |
+| `--soak-resources` | each pixel export, LAND0 and the `pixels` directory removed, and `pixels`, `raw` and the export root at mode 0 (skipped as root): start refused, A4 unchanged, no block left. Every host allocation (PRG buffers, `graphics_load`, sound banks via the test-only hooks `graphics_alloc_hook`/`audio_alloc_hook`) failed in turn in a start, a sound load and a full `prg_main`: each run returns with nothing allocated; a refused sound bank runs silent with rc 0, as `_start_game` ignores `___load_sound` (asm:13970-13972) |
+| `--soak-cycles [n]` | 200 cycles over four starts: reset, 40 frames, save, start another world, load, 10 frames; identical A4 hashes per start after play and after load, constant live block count |
+| `--soak-exit` | `prg_main` with `SDL_QUIT` and Escape from a direct start, the custom-landscape boot, the world screen boot, the tutorial and `--host` waiting: rc 0, no block left; in a running game options, game setup, load, save, world, F9 debug, TWO PLAYERS, INSERT DISK, both end screens and the lord screen hand the quit to the main loop's only exit test; the launcher's load.pic choice and intro return 0 with SDL shut down |
+
+Findings fixed through these selectors: a `level.dat` that is a directory
+opened on the host (`fopen`), so the world screen showed a stale world where
+AmigaDOS `Open` fails and the original shows INSERT DISK (asm:12369-12375);
+`_move_mana` and the `good_pop`/`bad_pop` shield bars multiplied in host
+`int` (signed overflow) instead of the original's wrapping `ASL.L`/`___mulu`
+and low-word results (asm:3196-3225, 3093-3129).
+
 ### Existing local WSL toolchain
 
 The historical `/tmp/populous-toolchain` did not survive a reboot. This development
@@ -2223,6 +2253,93 @@ a fresh machine needs the development dependencies listed above
 env script automatically when SDL2 is not installed system-wide). A normal
 SDL2 installation does not need this environment script. Successful dummy-driver
 tests do not prove that WSLg forwards a visible window to the Windows desktop.
+
+## Deliberate deviations (Bewusste Abweichungen)
+
+Every deliberate difference from `src/populous_prg.asm`/`src/populous_main.asm`
+that this README, `TODO.md`, `INVENTORY.md` or a code comment names, in one
+place. *Observable* says whether a player of legal games can see it. Rows
+point at the detailed section; per-routine evidence is in `INVENTORY.md`,
+which has no partial or missing routine: every original routine is migrated,
+a host adapter (Exec/DOS/graphics/hardware glue, class rule in its Method)
+or unreachable from the entry, and the 37 hand reviews are in
+`scripts/inventory_review.tsv`.
+
+### Host adapters (no Amiga hardware or OS on the host)
+
+| What | Original (asm) | Port | Reason | Observable? |
+| --- | --- | --- | --- | --- |
+| Display, copper, sprites, blitter | custom chips, `_make_copper`, `___Setscreen`, `_create_mouse` (host adapters in INVENTORY) | SDL2 window, indexed frame scaled to the window, pointer drawn last into the frame | no chipset | window/scaling only |
+| Audio | Paula via audio.device (`_open_channels` asm:20569-20646) | `audio.c` Paula emulation, 4 channels, 0/3 left 1/2 right | no Paula | no |
+| Memory | `AllocMem` | `calloc` without budget; F9 CHIP 524288, FAST 0 | no Exec | F9 values only |
+| Copy protection, vectors | `_the_prot*`, trace vector (asm:21945, 24004-24007) | omitted; SIG values fixed (F9 table above) | not reproducible | F9 values only |
+| Null `_stats` town pointer | reads the word at address 8 (asm:9745-9764, 9865-9884) | `AMIGA_ADDR8_WORD` = 0x00FC (Kickstart 1.3 assumption, unmeasured) | no 68000 vector table | AI magnet in that rare case |
+| Serial line | serial.device, `_write_serial`/`_read_serial` (asm:20051-20186), `___set_serial` SERPER | TCP (`serial_link.c`); SERPER write has no effect; BAUD RATE still stored | no serial port | setup only |
+| TRY NUMBER pace | one byte per baud-rate byte time (asm:20141-20186) | once per frame | TCP has no baud rate | timing |
+| Receive ring | 0x78 bytes, overruns by arrival time | never overruns (socket buffers) | overrun would be network-timing dependent | no |
+| Handshake | `_clear_serial` after the 22-byte setup | the packet is read exactly | an early TCP turn could be dropped, both sides would block | no |
+| NO SERIAL CHECKING tail | three bytes of the saved A5 (AmigaOS stack address) after the command-15 word | three zero bytes | not reproducible | bytes on the line |
+| Physical serial/modem | null-modem or modem on DF0 machine | not supported (SEND LOGIN sends over TCP) | separate decision (TODO) | yes |
+| Asset source | original disk (DF0:) | `extract_assets.py` export, `POPULOUS_ASSET_DIR`/`POPULOUS_DATA_DIR` | no ADF access at run time | no |
+| Save location | relative to the current AmigaDOS directory | `POPULOUS_SAVE_DIR`, else XDG/`~/.local/share/populous/saves`, else `./saves`; `/` names absolute | no CWD drawer convention | file location |
+
+### Host bounds (memory safety; not reached by legal play)
+
+| What | Original (asm) | Port | Reason | Observable? |
+| --- | --- | --- | --- | --- |
+| Peep/partner/owner/cell indices in the peep rules | no guards (`_join_battle`, `_join_forces`, `_zero_population`, `_battle_over`, moves) | bounds per the table "Host bounds the original lacks" above; cell 4096 aliased faithfully, other off-map cells blocked (`modules/02_rules.c` `core_valid_move`) | host memory | no |
+| AI leader and `_stats` pointers | dereferenced unchecked | slot outside 0..207 or reference above 208 skips that AI routine for the pass (`core_ai_slot`, `core_ai_town_cell`) | host memory | no |
+| Mailbox coordinates | byte coordinates written unchecked | sculpt 0..64, volcano/editor bytes outside the map dropped | host memory | no |
+| `_do_place_funny` | reads an unpushed argument at `($A,A5)`; edge-1 cells past `_map_who` written | argument 0 (bottom row); those cells not written | stale stack value; host memory | no |
+| Swamp/heading steps | no check | geometrically invalid primary steps and opaque heading references rejected before production | host memory | no |
+| Mixed battle/wait flags | dispatch order lets a partner index become a retry counter | battle precedence kept in the simulation (renderer follows the original) | host memory | no |
+| Sprite frames | frames past the 143-frame sheet and funny marker `$44` read past `_sprite_data(_32)` | queued in `_sprite`, not drawn; heading presence tests all four reference bytes; invalid `map_who` cells skipped | host memory | no |
+| `_move_mana` equal table steps | `DIVU` zero-divide trap | eighth 0 | no trap handler | no (table is constant) |
+| `.GAM` peep pointers | any address | a non-`_peeps` address becomes 0, in a peep the peep itself | host memory | corrupt saves only |
+| Zero terrain-mailbox cadence | divides by the speed byte | start refused (tempo 0) | would trap | corrupt data only |
+
+### Validation and file handling
+
+| What | Original (asm) | Port | Reason | Observable? |
+| --- | --- | --- | --- | --- |
+| `_load_game` | checks only the signature (asm:17453), reads field by field | whole file checked first (29646 bytes, signature, checksum, `_player` 0..1, `_ground_in` 0..3, LAND and graphics), staged, published at once | a rejected file leaves the game untouched | malformed saves only |
+| `_save_game` | writes in place | temporary file renamed into place | no partial file on failure | failures only |
+| `level.dat` | raw `___Seek`/`___Read` | parser: exactly 990 bytes, regular file, terrain 0..3; startup refuses zero groups, over-capacity populations, too little placement land; worlds above 2470 have no record and cannot be started | host memory, defined starts | malformed data; worlds > 2470 |
+| LAND files | `Open` then reads (asm:16468-16533) | exact `LAND_FILE_SIZE`, regular file, sprite set 0..9, else INSERT DISK as a failed `Open` | host memory | malformed files only |
+| `lord.pic`, `mouths.pic` | `_read_lord` fails only on `Open` | a short `lord.pic` also fails; without `mouths.pic` no mouth (original copies stale `_map_steps`) | defined pixels | malformed files only |
+
+### Port additions and presentation
+
+| What | Original (asm) | Port | Reason | Observable? |
+| --- | --- | --- | --- | --- |
+| Lower HUD y 200..255 | not present | seven text lines with status and controls | discoverability | yes |
+| Port keys | icons only; A was a debug win | `0`-`3` tendencies (post `{14,t,1}`), `m` magnet, `q`/`f`/`v`/`k`/`a`/`s` powers, `space` pause, arrows/keypad scroll, `d` diagnostic view, `r` restart; Escape quits from every screen (Shift+Esc cancels a serial wait) | keyboard play | yes |
+| `r` restart | the original never reloads A4 | restarts the current start, carrying `_stats`, `_game_mode`, `_player` into custom starts | testing and play | yes |
+| Start camera | fixed view | view centred on your leader for original starts | host accommodation | yes |
+| Synthetic scenarios | none | eight flat positional plots (CLI `0`..`7`, tests) | tests | CLI only |
+| Vertex marker | none | cross (colour 5) under the terrain tool (`--vertex-marker`) | discoverability | yes |
+| Magnet after a swamp target | falls back to mode-1 (asm:7480-7487) | keeps the magnet tool and pointer | port tool model | yes |
+| Requesters | blocking loops inside `_do_action` | non-blocking state; `game_tick` stops; the closing press is consumed (also F9, where the original falls through into the `_animate` pass); `_tempo` cleared on open | SDL event loop | marginal |
+| `_get_name` cursor | blinks per 36 loop passes; Backspace clears at the next blink | every 10 frame ticks; at once | frame-based loop | marginal |
+| World screens | START/conquest | clear the screen; game-options variant draws over setup | port drawing | marginal |
+| Lord screen | `_tcmap[16..31]` pointer palette | `lord.pic` palette, pointer in gameplay `_palette`, HUD rows black but for the hint | port palette model | marginal |
+| Serial wait hint | none; "CONNECTION MADE" drawn (asm:12035) | "waiting" overlay after 1 s; CONNECTION MADE not drawn | UX | yes |
+| Launcher quit | fades | Escape/window close quit at once | host convention | yes |
+| Intro pace | at least 2-3 frames per pass, unbounded (races) | 2 frames per pass; load.pic wait 224 frames from a cycle count | not measurable statically | intro speed |
+| Main loop timing | VBI-driven | 50 ms ticks, 20 ms audio VBI, at most 5/10 catch-up steps per frame | host scheduler | timing |
+| Title music | voice latch from a stale instrument pointer | voices start latched (`title_music.c`) | undefined original state | no |
+| Second `_setsound` request | cycles word is the caller's A2 high word (asm:20371-20380, 20405), nondeterministic | the repeat word (+6) | not reproducible | music repeats |
+| Quake shake | two Amiga screens | both screens kept and ORed (`core_shown_pixels`/`core_prev_pixels`) | same visual result | no |
+
+### Unsupported variants
+
+| What | Status |
+| --- | --- |
+| Native Windows/MSVC, non-GCC/Clang compilers | unsupported (see "Supported platforms") |
+| macOS, ARM64, big-endian, Clang | unverified |
+| Physical serial or modem link | not supported; TCP only |
+| User landscapes LAND4..8 | supported as files in the data directory (not on the original disk) |
+| Synthetic scenarios as gameplay | test fixtures, not original worlds |
 
 ## Legal and credits
 

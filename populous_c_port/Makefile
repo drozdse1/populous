@@ -96,6 +96,21 @@ test-sanitize: test-game-sanitize
 .PHONY: test-game-sanitize
 test-game-sanitize: tests/test_game_sanitize
 	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(GAME_TEST_TIMEOUT)) ./tests/test_game_sanitize
+
+# Robustness soak (README "Robustness soak"): long games, all landscapes,
+# event fuzzing, malformed files, resource failures, 200 reset/save/load
+# cycles and clean exits, sanitized. Its own limit per selector; with
+# POPULOUS_TEST_REAL_DATA it plays original levels instead of the fixture.
+SOAK_TEST_TIMEOUT ?= 300s
+SOAK_FUZZ_FRAMES ?= 4000
+SOAK_SELECTORS = long terrain files resources cycles exit
+.PHONY: test-soak
+test-soak: tests/test_game_sanitize
+	for selector in $(SOAK_SELECTORS); do \
+	  SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(SOAK_TEST_TIMEOUT)) ./tests/test_game_sanitize --soak-$$selector || exit 1; \
+	done
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(SOAK_TEST_TIMEOUT)) ./tests/test_game_sanitize --soak-fuzz $(SOAK_FUZZ_FRAMES)
+test-sanitize: test-soak
 endif
 
 PYTHON ?= python3

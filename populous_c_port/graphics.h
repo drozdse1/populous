@@ -30,6 +30,9 @@ GraphicsAssets *graphics_load(const char *root, unsigned land, unsigned sprites,
  * 24 rows, each BE32 keep,p0,p1,p2,p3, MSB = left pixel. 1 on success. */
 int graphics_decode_land(const uint8_t *blk, size_t size, uint8_t *indices, uint8_t *keep);
 void graphics_free(GraphicsAssets *assets);
+/* Test-only allocation hooks for graphics_load/graphics_free; NULL = C library. */
+extern void *(*graphics_alloc_hook)(size_t count, size_t size);
+extern void (*graphics_free_hook)(void *memory);
 GraphicsSheet graphics_land(const GraphicsAssets *assets);
 GraphicsSheet graphics_sprites(const GraphicsAssets *assets);
 GraphicsSheet graphics_big_sprites(const GraphicsAssets *assets);
