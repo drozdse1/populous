@@ -25,6 +25,7 @@ add_executable(populous_init_port
     ${POPULOUS_PORT_DIR}/title_music.c
     ${POPULOUS_PORT_DIR}/intro_data.c
     ${POPULOUS_PORT_DIR}/pop_log.c
+    ${POPULOUS_PORT_DIR}/serial_link.c
 )
 
 set_property(SOURCE ${POPULOUS_PORT_DIR}/populous_prg.c APPEND PROPERTY OBJECT_DEPENDS
@@ -33,6 +34,7 @@ set_property(SOURCE ${POPULOUS_PORT_DIR}/populous_prg.c APPEND PROPERTY OBJECT_D
     ${POPULOUS_PORT_DIR}/modules/02_rules.c
     ${POPULOUS_PORT_DIR}/modules/03_ui_save.c
     ${POPULOUS_PORT_DIR}/modules/04_render_input.c
+    ${POPULOUS_PORT_DIR}/modules/05_serial.c
 )
 
 target_include_directories(populous_init_port PRIVATE ${POPULOUS_PORT_DIR})

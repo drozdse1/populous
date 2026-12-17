@@ -25,8 +25,13 @@
 
 #define CORE_SERIAL_PENDING (-2)
 /* Resumable step helpers: (s)->pc is the source line to resume at. */
+#if defined(__GNUC__) || defined(__clang__)
+#define CORE_FALLTHROUGH __attribute__((fallthrough))
+#else
+#define CORE_FALLTHROUGH ((void)0)
+#endif
 #define CORE_CORO_BEGIN(s) switch ((s)->pc) { case 0:
-#define CORE_CORO_WAIT(s, condition) do { (s)->pc = __LINE__; __attribute__((fallthrough)); \
+#define CORE_CORO_WAIT(s, condition) do { (s)->pc = __LINE__; CORE_FALLTHROUGH; \
     case __LINE__: if (!(condition)) return CORE_SERIAL_PENDING; } while (0)
 #define CORE_CORO_YIELD(s) do { (s)->pc = __LINE__; return CORE_SERIAL_PENDING; \
     case __LINE__:; } while (0)
