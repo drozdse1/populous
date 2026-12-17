@@ -218,7 +218,7 @@ static int core_population(int owner)
 }
 /* good_pop/bad_pop: signed longs at A4+$99fe, stride 16 (asm:25331). The
  * index is the raw owner byte or word, scaled without an owner range check. */
-static void core_add_mana(int owner, int amount)
+static PORT_UNUSED void core_add_mana(int owner, int amount)
 {
     int64_t value = (int64_t)core_mana(owner) + amount;
     if (value < -250) value = -250;
@@ -2383,7 +2383,7 @@ static int core_custom_start(int16_t from, int16_t arg)
 
 /* ---- Reset / tick / animate ------------------------------------------ */
 
-static int game_reset(int scenario)
+static PORT_UNUSED int game_reset(int scenario)
 {
     return game_reset_start((StartSelection){START_SYNTHETIC, scenario});
 }
@@ -2656,8 +2656,8 @@ static void game_render(void)
     if (prg_screen) amiga_present(prg_screen);
 }
 
-static void _keyboard(void) { POP_LOGD("PRG", "_keyboard"); }
-static void _mouse(void)    { POP_LOGD("PRG", "_mouse"); }
+static PORT_UNUSED void _keyboard(void) { POP_LOGD("PRG", "_keyboard"); }
+static PORT_UNUSED void _mouse(void)    { POP_LOGD("PRG", "_mouse"); }
 
 /* =========================================================================
  * populous.prg start-up and shutdown (_main, _rs, _closeall, mouse/serial
@@ -2734,7 +2734,7 @@ static void _main(void)
     _closeall();
 }
 
-static void _rs(void)
+static PORT_UNUSED void _rs(void)
 {
     ___reset_screen(0);
 }
@@ -2761,7 +2761,7 @@ static void _closeall(void)
     _closelibrary();
 }
 
-static void _create_mouse(void)
+static PORT_UNUSED void _create_mouse(void)
 {
     mouse_limit = 0x018f;
     _setup_interrupt();
@@ -2776,7 +2776,7 @@ static void _setup_interrupt(void)
     ___AddIntServer(5, (void*)dint);
 }
 
-static void _set_mouse(void)
+static PORT_UNUSED void _set_mouse(void)
 {
     ___setup_mouse();
 }
@@ -2809,7 +2809,6 @@ static void _closelibrary(void)
 }
 
 static void _set_pri(void) {}
-static void _debug(void)   {}   /* empty in both 1989 and 1993 */
 
 static void _openlibrary(void)
 {

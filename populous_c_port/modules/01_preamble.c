@@ -1,4 +1,11 @@
 #include "../pop_log.h"
+/* Kept on purpose without a caller in every build: INVENTORY.md names them
+ * (legacy shims, forwarders, test-only helpers), so they stay and say so. */
+#if defined(__GNUC__) || defined(__clang__)
+#define PORT_UNUSED __attribute__((unused))
+#else
+#define PORT_UNUSED
+#endif
 /*
  * modules/01_preamble.c
  * ---------------------
@@ -20,17 +27,10 @@ static void  ___set_serial(void);
 static void  ___load_ground(int16_t,int16_t);
 static void  ___Setscreen(int16_t,void*,void*);
 static void  ___copy_screen(void*,void*);
-static void  ___toggle_icon(int16_t,int16_t,int16_t,void*);
 static void  ___draw_it(int16_t,int16_t);
-static void  ___draw_s_32(int16_t,int16_t,void*);
 static void  ___draw_sprite(int16_t,int16_t,int16_t,void*);
 static void  ___swap_screens(void);
-static int   ___show_world(void);
-static void  ___return_to_game(void);
 static void  ___display_debug(void);
-static void  ___paint_the_map(void*);
-static void  ___text(const char*,int16_t,int16_t,void*);
-static void  ___a_putpixel(int16_t,int16_t);
 static void  ___keyboard(void);
 static void  ___setup_mouse(void);
 static void  ___AddIntServer(int16_t,void*);
@@ -45,9 +45,9 @@ static void  ___exit(int16_t);
 static int32_t ___mulu(int32_t,int32_t);
 static int32_t ___divs(int32_t,int32_t);
 static uint16_t ___newrand(void);
-static void ___SetIntVector(int16_t vec, void *handler) { POP_LOGD("PRG", "SetIntVector %d", vec); }
-static void *___OpenLibrary(const char *name, uint32_t ver) { POP_LOGD("PRG", "OpenLibrary %s", name); return (void*)0x1000; }
-static void  ___CloseLibrary(void *base) { POP_LOGD("PRG", "CloseLibrary"); }
+static void ___SetIntVector(int16_t vec, void *handler) { (void)handler; POP_LOGD("PRG", "SetIntVector %d", vec); }
+static void *___OpenLibrary(const char *name, uint32_t ver) { (void)ver; POP_LOGD("PRG", "OpenLibrary %s", name); return (void*)0x1000; }
+static void  ___CloseLibrary(void *base) { (void)base; POP_LOGD("PRG", "CloseLibrary"); }
 
 /* prg_a4_area (a4_state.h) holds the whole A4-relative data space of the prg;
    named accessors are in a4_state.h, the rest use A4_WORD/A4_LONG/A4_DISP. */
@@ -159,7 +159,6 @@ static void _setup_serial_interrupt(void);
 static void _free_serial_interrupt(void);
 static void _closelibrary(void);
 static void _set_pri(void);
-static void _debug(void);
 static void _openlibrary(void);
 
 static void _setup_display(void);
@@ -177,21 +176,8 @@ static void _draw_map(void)
      * writes the overview map; see core_draw_map (modules/02_rules.c). */
     _draw_it(0, 0);
 }
-static void _mod_map(void);
-static void _zoom_map(int16_t d);
-static void _set_tend_icons(void);
-static void _set_mode_icons(void);
-static void _raise_point(void);
-static void _lower_point(void);
-static void _sculpt(void);
-static void _do_raise_point(void);
-static void _do_lower_point(void);
-static void _paint_the_map(void);
-static void _waitfor(void);          /* vertical blank wait */
 
 static void _move_peeps(void);
-static void _move_explorer(void);
-static void _move_magnet_peeps(void);
 static void _move_mana(void);
 static void core_set_pointer(void);
 /* Open requester. The original runs each one as a blocking loop inside
@@ -200,7 +186,8 @@ static void core_set_pointer(void);
  * runs inside _game_options and returns to it. */
 enum { CORE_REQ_NONE, CORE_REQ_OPTIONS, CORE_REQ_GAME, CORE_REQ_SET, CORE_REQ_WORLD, CORE_REQ_FILE,
        /* Two-player requesters and waits, modules/05_serial.c. */
-       CORE_REQ_TWO, CORE_REQ_TRY, CORE_REQ_SMSG, CORE_REQ_MSG_OUT, CORE_REQ_MSG_IN, CORE_REQ_SWAIT, CORE_REQ_NOTICE };
+       CORE_REQ_TWO, CORE_REQ_TRY, CORE_REQ_SMSG, CORE_REQ_MSG_OUT, CORE_REQ_MSG_IN, CORE_REQ_SWAIT, CORE_REQ_NOTICE,
+       CORE_REQ_DEBUG };   /* F9 _display_debug, modules/03_ui_save.c */
 static struct {
     int kind, side;
     uint8_t saved_stats[46];                /* _options -56(A5) */
@@ -210,6 +197,7 @@ static struct {
 static void core_options_open(int side);
 static void core_game_options_open(void);
 static void core_requester_click(void);
+static void core_debug_click(void);
 static void core_file_open(int save);
 static void core_file_layout(int draw);
 static void core_draw_requester(void);
@@ -282,24 +270,11 @@ static void core_lord_leave(void);
 static void core_lord_vblank(void);
 static void core_draw_lord(void);
 static int core_check_cancel(const uint8_t *ok, const uint8_t *cancel);
-static void _where_do_i_go(void);
-static void _get_heading(void);
-static void _join_forces(void);
-static void _zero_population(void);
-static void _set_frame(void);
-static void _set_town(void);
-static void _place_people(void);
 static void _place_first_people(void);
 
-static void _do_battle(void);
-static void _battle_over(void);
-static void _set_battle(void);
-static void _join_battle(void);
-static void _do_magnet(void);
 
 static void _do_quake(void);
 static void _do_volcano(void);
-static void _do_swamp(void);
 static void _do_knight(void);
 static void _do_flood(void);
 static void _do_war(void);
@@ -314,112 +289,26 @@ static uint8_t core_shown_pixels[320*200], core_prev_pixels[320*200];
 static void core_draw_land(uint8_t *dest, int view_x, int view_y, int dy);
 static void core_present_pixels(void);
 static void _make_woods_rocks(void);
-static void _devil_effect(void);
-static void _do_computer_effect(void);
-static void _set_devil_magnet(void);
 
-static void _rotate_all_map(void);
-static void _clear_all_map(void);
-static void _make_level(void);
-static void _one_block_flat(void);
 
-static void _requester(void);
-static void _toggle_button(void);
-static void _get_name(void);
-static void _save_load(void);
-static void _game_options(void);
-static void _set_options(void);
-static void _options(void);
-static void _return_to_game(void);
-static void _start_game(void);
-static void _end_game(void);
-static void _won_conquest(void);
 
-static void _code(void);             /* level code entry / conquest passwords */
-static void _decode(void);
 
-static void _save_game(void);        /* 1993 addition */
-static void _load_game(void);        /* 1993 addition */
-static void _checksum(void);
-static void _write_iff(void);        /* 1993 tester-only IFF screenshot writer (new, not called from game) */
-static void _save_picture_body(void);
-static void _pack_picture_bits(void);
-static void _drw_blk(void);
 static void _draw_it(int16_t y, int16_t x);
-static void _move_sprite(void);
 
 static void _keyboard(void);
 static void _mouse(void);
-static void _move_pointer(void);
-static void _draw_icon(void);
-static void _draw_bar(void);
-static void _draw_sprite(void);
-static void _draw_s_32(void);
-static void _toggle_icon(void);
-static void _text(void);
 
-static void _do_message(void);
-static void _get_a_message(void);
-static void _serial_message(void);
-static void _two_players(void);
-static void _try_serial(void);
-static void _check_cancel(void);
-static void _put_in_string(void);
-static void _show_world(void);
 
-static void _set_serial(void);
-static void _clear_serial(void);
-static void _read_serial(void);
-static void _write_serial(void);
-static void _check_serial(void);
 static void _set_baud_rate(void);
 
 
-static void _valid_move(void);
-static void _check_life(void);
-static void _newrand(void);          /* LCG, period 2^15 */
 
-static void _vbi_timer(void);
 static void _make_copper(void);
-static void _reset_screen(void);
-static void _show_screen(void);
-static void _waittof(void);
-static void _change_palette(void);
-static void _convert_sprite(void);
-static void _insert_sprite(void);
-static void _draw_mouth(void);
-static void _read_sprites(void);
-static void _read_lord(void);
-static void _read_mouth(void);
-static void _load_ground(void);
-static void _sprite_to_amiga(void);
-static void _free_amiga_sprites(void);
-static void _copy_screen(void);
-static void _open_screen(void);
-static void _Setscreen(void);
-static void _swap_screens(void);
-static void _clr_wsc(void);
-static void _read_back_scr(void);
-static void _a_putpixel(void);
-static void _pixel(void);
 
-static void _get_message(void);
-static void _clear_send(void);
-static void _write_full(void);
-static void _read_full(void);
-static void _do_action(void);
-static void _display_debug(void);    /* new in 1993 */
 
-static void _sort(void);
 static void _interogate(void);
 static void _show_the_shield(void);
-static void _set_temp_view(void);
 
-static void _long_asc(void);
-static void _word_asc(void);
-static void _uword_asc(void);
-static void _compress(void);
-static void _decompress(void);
 
 /* Data tables (referenced via the defines in symbols_prg.h) */
 extern const unsigned char _icon_data[];
@@ -620,7 +509,7 @@ int prg_exit_status(void) { return prg_status; }
 
 /* Copper lists are a host concern: SDL presents the frame (_make_copper,
  * INVENTORY.md "host adapter"). */
-static void _make_copper(void)
+static PORT_UNUSED void _make_copper(void)
 {
     POP_LOGD("PRG", "_make_copper");
 }

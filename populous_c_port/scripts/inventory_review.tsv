@@ -29,7 +29,7 @@ prg	_Setscreen	host adapter	selects the displayed bitplanes and inserts hardware
 prg	_swap_screens	host adapter	double-buffer swap of _w_screen/_d_screen; ___swap_screens presents the SDL frame
 prg	_sprite_to_amiga	host adapter	AllocMem + _convert_sprite into hardware-sprite format; the pointer is drawn by graphics_blit (core_pointer_frames, modules/02_rules.c)
 prg	_free_amiga_sprites	host adapter	FreeMem of the hardware-sprite buffers; nothing to free on the host
-prg	_display_debug	missing	F9 debug requester (AvailMem, bad_castles/bad_towns, _battle_1, protection words; reached from _animate debug_key_stats asm:866-867). ___display_debug only logs and F9 is not bound. See TODO.md P0
+prg	_display_debug	migrated	F9 debug requester: ___display_debug/core_draw_debug/core_debug_click (modules/03_ui_save.c), bound in game_handle_event (key_3EBBE asm:927-934). Host adapter values: AvailMem = stock A500 (512 KiB chip, no fast), SIG 2 (long at $24) = 0; see README "F9 debug requester"
 prg	_pixel	host adapter	planar putpixel for the overview map; core_a_putpixel writes game_pixels
 prg	_draw_sprite	host adapter	planar masked sprite blit; graphics_blit (graphics.c) replaces it
 prg	_insert_sprite	host adapter	writes hardware-sprite control words into the copper/sprite list; SDL draws the pointer

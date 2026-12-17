@@ -1665,6 +1665,7 @@ skipped for a bank without a sequence. The vbi is paced from `SDL_GetTicks`.
   Space: pause. `r`: reset the selected start and original graphics; synthetic
   starts return to view (6,6), original starts center near the friendly leader.
   Escape/window close: quit. Pause/outcome stop rules, not navigation/drawing.
+  F9: the original debug requester `_display_debug` (see "F9 debug requester").
 - After the game ends the end screen appears; a left click on its requester
   button (as `_check_cancel(button,0)`) or, as a host convenience, any key
   except Escape continues (key repeats are ignored), Escape still quits.
@@ -1852,6 +1853,55 @@ when a requester opens rather than on every draw.
   connected it sets `_bring_up_two`. After `_options`/`_game_options` in a
   two-player game the original 5/12-byte state goes to the other side
   (asm:18646-18916). See "Two players over a LAN".
+
+### F9 debug requester
+
+F9 opens `_display_debug` (asm:17015-17087), a debug display that only this 1993
+release has. `_animate` reads `_inkey` from `___keyboard`, where `_inkey` is
+the raw CIA serial byte `~(raw<<1)` (asm:19037-19057). `key_3EBBE`
+(asm:927-934) compares it first against $45 (numpad `*`) and then against
+$4F (F9, raw $58). No debug flag gates it, so it works in every mode that
+reaches the `_animate` key test, and a held key does not repeat (`keyrepeat`).
+The port binds it in `game_handle_event` ahead of every other game key.
+
+The display is an OK-only `_requester(d_screen,16,5,0x120,0xbe,&_end_ok,0)`:
+title at y 5, bottom row at y 181, OK at x 144..192. It shows `strGameStats`
+(asm:17107-17118) drawn by `___text` at x 0x20, y 0x10. As in the sprintf
+call (asm:17020-17055), `%d` prints the pushed 16-bit words and `%ld`/`%lx`
+print the longs. The values are, in order:
+
+- the chip and fast `AvailMem` results
+- SIG 1 to SIG 5
+- `good_pop`/`bad_pop`
+- `good_towns`/`good_castles` and `bad_towns`/`bad_castles` (`_stats+0x16`/`+0x14` of each side)
+- `_seed`/`_start_seed`
+- `_game_turn` and `_no_peeps` "/ 208"
+- `_battle_won` and `_battle_1`
+- `_score`
+
+The game stands while the requester is open. Keys are ignored, and only a
+left press on OK closes it (`_left_button` = 2, `_check_cancel(&_end_ok,0)`
+loop, asm:17073-17087). The port uses `core_draw_debug`/`core_debug_click`
+in `modules/03_ui_save.c`. Deviation: in the original, the press that closes
+the requester falls through into the rest of the `_animate` pass. In the port
+it is consumed, like every other requester's closing press.
+
+Host adapter values. The port has no Exec memory list, no 68000 vector table
+and no copy protection, so these values are fixed and documented:
+
+| Field | Original source | Port value | Why |
+| --- | --- | --- | --- |
+| CHIP MEMORY | `AvailMem(MEMF_CHIP)` | 524288 | stock A500: 512 KiB chip RAM. `AllocMem` is a host `calloc` with no budget, so the full capacity stands in for "free" |
+| FAST MEMORY | `AvailMem(MEMF_FAST)` | 0 | a stock A500 has no fast RAM |
+| SIG 1 | `___the_prot1` slot, `DC.L _the_prot1` (asm:24004-24007) | 4c21b | listing address (the port uses the listing's `PRG_A4_BASE` layout) |
+| SIG 2 | long at absolute $24 (68000 trace vector) | 0 | no exception table on the host |
+| SIG 3 | `_the_prot3`, set from SIG 1 by every `_clear_map` (asm:1154) | 4c21b | follows SIG 1 |
+| SIG 4 | `_the_prot4` (BSS, asm:25551) | 0 | never written, because the protection code is omitted (asm:21945) |
+| SIG 5 | `___the_prot5` slot, overwritten with `_the_prot4` by `_start_game` at boot (asm:14009) | 0 | follows SIG 4 |
+
+The SIG values are computed when the requester is drawn, not stored in the
+A4 image, so saves and A4 state stay unchanged. Test: `tests/test_game
+--debug-requester`, with an oracle built from the frame and hand-written text.
 
 ## Save and load
 

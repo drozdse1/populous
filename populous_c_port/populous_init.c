@@ -29,6 +29,13 @@
 #include "title_music.h"
 #include "intro_data.h"
 #include "pop_log.h"
+/* Kept on purpose without a caller in every build: INVENTORY.md names them
+ * (legacy shims, forwarders, test-only helpers), so they stay and say so. */
+#if defined(__GNUC__) || defined(__clang__)
+#define PORT_UNUSED __attribute__((unused))
+#else
+#define PORT_UNUSED
+#endif
 #ifndef POPULOUS_DEFAULT_ASSET_DIR
 #define POPULOUS_DEFAULT_ASSET_DIR "binaries/populous-extracted"
 #endif
@@ -39,92 +46,6 @@ AmigaGlobals g;
 
 /* Our low-level Amiga screen */
 static AmigaScreen *screen = NULL;
-
-/* ========================================================================= */
-/* Forward declarations for ALL known functions from the IRA symbol map     */
-/* This lets us call them in the right order even before we translate their  */
-/* bodies. When you paste the next chunk, I'll fill in the real code.        */
-/* ========================================================================= */
-
-static void sub_714(void);
-static void sub_E40(void);
-static void sub_10A2(void);
-static void sub_110A(void);
-static void sub_1186(void);
-static void sub_15FA(void);
-static void sub_1696(void);
-static void sub_16E4(void);
-static void sub_17B2(void);
-static void sub_1802(void);
-static void sub_1910(void);
-static void sub_19EE(void);
-static void sub_1B8A(void);
-static void sub_1BE8(void);
-static void sub_1C12(void);
-static void sub_1CBC(void);
-static void sub_1D0E(void);
-static void sub_1D1A(void);
-static void sub_2C36(void);
-static void sub_2DD8(void);
-static void sub_2F9C(void);
-static void sub_3046(void);
-static void sub_3F92(void);
-static void sub_5026(void);
-static void sub_50B2(void);
-static void sub_50E6(void);
-static void sub_53EE(void);
-static void sub_5420(void);
-static void sub_5450(void);
-static void sub_549A(void);
-static void sub_55A2(void);
-static void sub_55BA(void);
-static void sub_55E0(void);
-static void sub_55F8(void);
-static void sub_5636(void);
-static void sub_5792(void);
-static void sub_58CA(void);
-static void sub_58FA(void);
-static void sub_59CA(void);
-static void sub_59F0(void);
-static void sub_65F0(void);
-static void sub_65F8(void);
-static void sub_6730(void);
-static void sub_68FE(void);
-static void sub_6922(void);
-static void sub_6944(void);
-static void sub_6968(void);
-static void sub_6A1C(void);
-static void sub_6A3A(void);
-static void sub_6B56(void);
-static void sub_6BA2(void);
-static void sub_6BB2(void);
-static void sub_6BC6(void);
-static void sub_6BD2(void);
-static void sub_6BDA(void);
-static void sub_6BE6(void);
-static void sub_6BF8(void);
-static void sub_6C00(void);
-static void sub_6C12(void);
-static void sub_6C22(void);
-static void sub_6C3A(void);
-static void sub_6C4A(void);
-static void sub_6C5C(void);
-static void sub_6C6C(void);
-static void sub_6C78(void);
-static void sub_6C8C(void);
-static void sub_6C98(void);
-static void sub_6CAC(void);
-static void sub_6CB4(void);
-static void sub_6CC2(void);
-static void sub_6CCE(void);
-static void sub_6CDE(void);
-static void sub_6CEA(void);
-static void sub_6CF2(void);
-static void sub_6CFA(void);
-static void sub_6D08(void);
-static void sub_6D14(void);
-static void sub_6D20(void);
-
 
 /* ========================================================================= */
 /* Host adapters for the launcher's Exec/graphics calls (INVENTORY.md)      */
@@ -251,14 +172,14 @@ static void sub_2c6(void)
 }
 
 /* SUB_308 - select one of the allocated buffers */
-static void sub_308(int16_t which)
+static PORT_UNUSED void sub_308(int16_t which)
 {
     POP_LOGD("SELECT", "SUB_308(0x%04x) - choosing buffer", (uint16_t)which);
     /* In the real code this picked between the different alloc_ blocks */
 }
 
 /* SUB_2E2 - poke interrupt register */
-static void sub_2e2(int16_t value)
+static PORT_UNUSED void sub_2e2(int16_t value)
 {
     POP_LOGD("HW", "SUB_2E2 - INTENA write 0x%04x", (uint16_t)value);
 }

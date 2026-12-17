@@ -241,9 +241,7 @@ static void _move_peeps(void)
         stats_city_count(owner) = core_city_count[owner];
     }
 }
-static void _show_the_shield(void) { core_shield_state(); }
-static void _sculpt(void) {}
-static void _zoom_map(int16_t d) {}
+static PORT_UNUSED void _show_the_shield(void) { core_shield_state(); }
 /* _set_temp_view asm:3151-3160; restored by the countdown in game_tick. */
 static void core_set_temp_view(int16_t who)
 {
@@ -266,7 +264,7 @@ static void core_interogate(int mx, int my, int right)
         return;
     }
 }
-static void _interogate(void) { core_interogate(mousex,mousey,right_button); }
+static PORT_UNUSED void _interogate(void) { core_interogate(mousex,mousey,right_button); }
 /* xoff/yoff = cell column/row - 3; ASR.W #6 floors negative rows. */
 static void core_view_cell(int16_t cell)
 {
@@ -408,7 +406,7 @@ static int core_toolbar(int sx, int sy, int left, int post)
     if (yoff > 56) yoff = 56;
     return 1;
 }
-static void _do_place_funny(int16_t a) { core_place_funny(a,0); }
+static PORT_UNUSED void _do_place_funny(int16_t a) { core_place_funny(a,0); }
 
 /* ___ shims (SDL / stdlib backed) */
 static void *amiga_alloc_mem(uint32_t s,uint32_t a){(void)a;return calloc(1,s);}
@@ -427,23 +425,15 @@ static void ___load_ground(int16_t a, int16_t terrain)
     /* Rule tables and indexed graphics are loaded transactionally by game_reset. */
     (void)a; (void)terrain;
 }
-static void ___Setscreen(int16_t m,void *s1,void *s2){POP_LOGD("SDL", "Setscreen");}
-static void ___copy_screen(void *d,void *s){POP_LOGD("SDL", "copy_screen");}
-static void ___toggle_icon(int16_t i,int16_t a,int16_t b,void *scr){POP_LOGD("SDL", "toggle_icon 0x%04x",(uint16_t)i);}
+static void ___Setscreen(int16_t m,void *s1,void *s2){(void)m;(void)s1;(void)s2;POP_LOGD("SDL", "Setscreen");}
+static void ___copy_screen(void *d,void *s){(void)d;(void)s;POP_LOGD("SDL", "copy_screen");}
 static void ___draw_it(int16_t y,int16_t x){_draw_it(y, x);}
-static void ___draw_s_32(int16_t x,int16_t y,void *scr){POP_LOGD("SDL", "draw_s_32");}
-static void ___draw_sprite(int16_t f,int16_t x,int16_t y,void *scr){POP_LOGD("SDL", "draw_sprite");}
-static void ___swap_screens(void)
+static PORT_UNUSED void ___draw_sprite(int16_t f,int16_t x,int16_t y,void *scr){(void)f;(void)x;(void)y;(void)scr;POP_LOGD("SDL", "draw_sprite");}
+static PORT_UNUSED void ___swap_screens(void)
 {
     ensure_prg_screen();
     if (prg_screen) amiga_present(prg_screen);
 }
-static int  ___show_world(void){POP_LOGD("PRG", "show_world");return 0;}
-static void ___return_to_game(void){POP_LOGD("PRG", "return_to_game");}
-static void ___display_debug(void){POP_LOGD("PRG", "display_debug (1993)");}
-static void ___paint_the_map(void *p){POP_LOGD("PRG", "paint_the_map");}
-static void ___text(const char *s,int16_t y,int16_t x,void *scr){POP_LOGD("SDL", "text %s",s?s:"");}
-static void ___a_putpixel(int16_t c,int16_t pos){POP_LOGD("SDL", "a_putpixel");}
 static void ___keyboard(void)
 {
     SDL_Event event;
@@ -488,6 +478,9 @@ static void game_handle_event(const SDL_Event *event)
         /* _end_game waits for the requester (asm:14370-14385): any other key. */
         if (core_end_shown && core_result) { if (!event->key.repeat) core_leave_end(); return; }
         if (!event->key.repeat) {
+            /* key_3EBBE asm:927-934: F9 (raw $58, _inkey $4F) opens
+             * _display_debug before any other key test, in every mode. */
+            if (key == SDLK_F9) { ___display_debug(); return; }
             /* _animate asm:917: unhandled keys go to _paint_the_map, which
              * acts only with _paint_map set (Amiga raw codes). */
             int raw = key >= SDLK_F1 && key <= SDLK_F8 ? 0x50 + (int)(key - SDLK_F1) :
@@ -615,16 +608,16 @@ static void game_handle_event(const SDL_Event *event)
     /* Unsupported special powers remain inert. */
 }
 static void ___setup_mouse(void){POP_LOGD("SDL", "setup_mouse");}
-static void ___AddIntServer(int16_t l,void *is){POP_LOGD("PRG", "AddIntServer %d",l);}
-static void ___RemIntServer(int16_t l,void *is){POP_LOGD("PRG", "RemIntServer %d",l);}
-static void ___Delay(int16_t t){/*SDL_Delay*/;}
-static void ___reset_screen(void *v){POP_LOGD("SDL", "reset");}
+static void ___AddIntServer(int16_t l,void *is){(void)is;POP_LOGD("PRG", "AddIntServer %d",l);}
+static void ___RemIntServer(int16_t l,void *is){(void)is;POP_LOGD("PRG", "RemIntServer %d",l);}
+static void ___Delay(int16_t t){(void)t;/*SDL_Delay*/}
+static void ___reset_screen(void *v){(void)v;POP_LOGD("SDL", "reset");}
 static void ___free_amiga_sprites(void){POP_LOGD("PRG", "free sprites");}
 static void ___free_all_sounds(void){core_free_all_sounds();}
 static void ___close_channels(void){audio_close();}
-static void *___FindTask(void *t){return (void*)1;}
+static PORT_UNUSED void *___FindTask(void *t){(void)t;return (void*)1;}
 static void ___exit(int16_t c){POP_LOGD("PRG", "exit");exit(c);}
-static int32_t ___mulu(int32_t a,int32_t b){return a*b;}
+static PORT_UNUSED int32_t ___mulu(int32_t a,int32_t b){return a*b;}
 static int32_t ___divs(int32_t a,int32_t b){return b?a/b:0;}
 /* Correct implementation of the game's _newrand (from the disassembly BANNER and tetracorp analysis).
  * It is a 16-bit LCG that only produces values 0..32767.

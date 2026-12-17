@@ -2049,12 +2049,6 @@ static void expect_ai_fixture_tick(uint8_t *expected, int ends)
         for (int side = 0; side < 2; ++side)
             if (picked[side]) celebration_expected_word(expected, 0x99fa + side * 16, picked[side]);
 }
-/* Both owners unlatched with tendency 0: owner 0 then owner 1 (asm:3254-3270). */
-static void expect_ai_both_picks(uint8_t *expected)
-{
-    expect_ai_pick(expected, 0, 1, 15930);
-    expect_ai_pick(expected, 1, 3, 28505);
-}
 /* The common case: only owner 1 is unlatched, seed 123. */
 static void expect_ai_tendency_pick(uint8_t *expected)
 { expect_ai_pick(expected, 1, 1, 15930); }
@@ -7805,7 +7799,6 @@ static void test_sculpt_admission(void)
 static void iso_click_vertex_drawn(int column, int row, int button)
 {
     int center_x = column > 63 ? 63 : column, center_y = row > 63 ? 63 : row;
-    SDL_Event event = {.type = SDL_MOUSEBUTTONDOWN};
     minimap_scroll(center_x, center_y);
     game_render();
     ok_to_build_click(column, row, button);
@@ -20216,7 +20209,7 @@ static void test_save_load(void)
     save_write("b.gam", file, 4);
     save_write("note.txt", file, 4);
     for (int k = 0; k < 4; ++k) {
-        char name[16];
+        char name[24];
         snprintf(name, sizeof name, "Z%d.GAM", k);
         save_write(name, file, 4);
     }
@@ -23667,6 +23660,85 @@ static void test_pause_icon_mailbox(void)
     assert(pause == 0 && !mailbox[0]);
     core_result = 0;
 }
+/* F9 _display_debug (asm:17015-17087, debug_key_stats asm:866-867): an
+ * OK-only _requester(16,5,0x120,0xbe), strGameStats (asm:17107-17118) at
+ * 0x20,0x10, closed only by a press on OK. The oracle text is written out
+ * by hand from the sprintf arguments (asm:17020-17055): %d reads the
+ * pushed 16-bit words, %ld/%lx the longs. Host values: AvailMem = stock
+ * A500 (512 KiB chip, no fast), SIG 1/3 the listing's _the_prot1, SIG 2
+ * no vector table (0), SIG 4/5 _the_prot4 (never written). */
+static void test_debug_requester(void)
+{
+    assert(SDL_Init(SDL_INIT_VIDEO) == 0);
+    assert(game_reset(0));
+    assert(game_font_loaded && !core_req.kind);
+    core_good_pop(0) = 1234; core_good_pop(1) = 70000;
+    stats_town_tally(0) = 3; stats_city_count(0) = 2;
+    stats_town_tally(1) = 5; stats_city_count(1) = 1;
+    seed = (int16_t)0xfffe; start_seed = 0x1234; game_turn = 100; no_peeps = 17;
+    battle_won(0) = 7; battle_won(1) = -3; score_long = 99999;
+    static uint8_t before[sizeof prg_a4_area];
+    memcpy(before, prg_a4_area, sizeof before);
+    int16_t left_before = left_button, tempo_before = tempo;
+    /* A repeated F9 is ignored (_keyboard's keyrepeat, asm:19041-19047). */
+    SDL_Event key = {.type = SDL_KEYDOWN};
+    key.key.keysym.sym = SDLK_F9; key.key.repeat = 1;
+    game_handle_event(&key);
+    assert(!core_req.kind);
+    key.key.repeat = 0;
+    game_handle_event(&key);
+    assert(core_req.kind == CORE_REQ_DEBUG && left_button == 2 && tempo == 0);
+    /* Only left_button (asm:17073) and _tempo (_requester) change. */
+    left_button = left_before; tempo = tempo_before;
+    assert(a4_same_but_tables(before));
+    left_button = 2; tempo = 0;
+    /* The game stands while it is open. */
+    game_tick();
+    assert(game_turn == 100);
+    /* Frame: title 12 at x 16 y 5, right end 14 at 288, bottom row y 181
+     * (rows 21..165), lone OK at 144..192. */
+    memset(game_pixels, 0, sizeof game_pixels);
+    core_draw_requester();
+    assert_tile(16, 5, 12);
+    assert_tile(288, 5, 14);
+    assert_tile(16, 181, 15);
+    assert_tile(288, 181, 17);
+    assert(core_rec_w(core_end_ok, 0) == 144 && core_rec_w(core_end_ok, 4) == 192 &&
+           core_rec_w(core_end_ok, 2) == 181 && !strcmp(core_rec_text(core_end_ok), "OK"));
+    static uint8_t shown[sizeof game_pixels];
+    memcpy(shown, game_pixels, sizeof shown);
+    memset(game_pixels, 0, sizeof game_pixels);
+    core_requester(0x10, 5, 0x120, 0xbe, core_end_ok, NULL, 1);
+    amiga_text(game_pixels, 0x20, 0x10,
+               "CHIP MEMORY = 524288\n"
+               "FAST MEMORY = 0\n"
+               "SIG 1 = 4c21b SIG 2 = 0\n"
+               "SIG 3 =4c21b SIG 4 = 0\n"
+               "SIG 5 = 0\n"
+               "GOOD POP = 1234 BAD POP = 70000\n"
+               "GOOD TOWNS = 3 GOOD CASTLE = 2\n"
+               "BAD TOWNS = 5 BAD CASTLE = 1\n"
+               "SEED = -2 START SEED=4660\n"
+               "GAME TURN=100 NO.PEOPLE=17 / 208\n"
+               " BATTLE[0]=7,BATTLE[1]=-3\n"
+               "SCORE=99999");
+    assert(!memcmp(shown, game_pixels, sizeof shown));
+    /* Keys are ignored; a press off OK (or the right button) keeps it. */
+    game_handle_event(&key);
+    key.key.keysym.sym = SDLK_SPACE;
+    game_handle_event(&key);
+    assert(core_req.kind == CORE_REQ_DEBUG && !pause);
+    screen_click(0x40, 0x40, SDL_BUTTON_LEFT);
+    assert(core_req.kind == CORE_REQ_DEBUG);
+    screen_click(150, 185, SDL_BUTTON_RIGHT);
+    assert(core_req.kind == CORE_REQ_DEBUG);
+    disk_ok_click();
+    assert(!core_req.kind && left_button == 2);
+    game_tick();
+    assert(game_turn == 101);
+    _closeall();
+    SDL_Quit();
+}
 /* ========================================================================
  * Test runner (focused --flags first, then the full suite)
  * ======================================================================== */
@@ -23750,6 +23822,10 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "--good-pop")) {
         test_good_pop();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--debug-requester")) {
+        test_debug_requester();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "--start-reset")) {

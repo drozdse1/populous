@@ -944,6 +944,7 @@ static void core_requester_click(void)
     else if (core_req.kind == CORE_REQ_SET) core_set_options_click();
     else if (core_req.kind == CORE_REQ_WORLD) core_world_click();
     else if (core_req.kind == CORE_REQ_FILE) core_file_click();
+    else if (core_req.kind == CORE_REQ_DEBUG) core_debug_click();
     else core_serial_click();
 }
 
@@ -991,6 +992,56 @@ static void core_disk_click(void)
     core_file_finish();
 }
 
+/* _display_debug asm:17015-17087 (F9, debug_key_stats asm:866-867):
+ * _requester(d_screen,16,5,0x120,0xbe,&_end_ok,0), strGameStats
+ * (asm:17107-17118) by ___text at 0x20,0x10, then _left_button = 2 and a
+ * wait until _check_cancel(&_end_ok,0) hits OK. %d reads the pushed words,
+ * %ld/%lx the longs. Host adapter values (README "F9 debug requester"):
+ * AvailMem(MEMF_CHIP/MEMF_FAST) report a stock A500 (512 KiB chip, no fast
+ * RAM); SIG 1 is the ___the_prot1 slot (DC.L _the_prot1, asm:24004-24007)
+ * at its listing address; SIG 2, the long at $24 (68000 trace vector), is 0
+ * without an exception table; SIG 3 is _the_prot3, copied from SIG 1 by
+ * every _clear_map (asm:1154); SIG 4 is _the_prot4, never written (BSS,
+ * asm:25551); SIG 5 is ___the_prot5, overwritten with _the_prot4 by
+ * _start_game at boot (asm:14009). They are computed here rather than kept
+ * in the A4 image, so saves and A4 state stay as before. */
+#define CORE_AVAIL_CHIP  0x80000L
+#define CORE_AVAIL_FAST  0L
+#define CORE_THE_PROT1   0x0004c21bUL
+static void core_debug_layout(int draw)
+{
+    core_buttons_install();
+    core_requester(0x10,5,0x120,0xbe,core_end_ok,NULL,draw);
+}
+static void ___display_debug(void)
+{
+    core_req.kind = CORE_REQ_DEBUG; left_button = 2;
+    core_debug_layout(0); tempo = 0;
+}
+static void core_draw_debug(void)
+{
+    char text[504];   /* -504(A5) */
+    core_debug_layout(1);
+    snprintf(text, sizeof text,
+             "CHIP MEMORY = %ld\nFAST MEMORY = %ld\nSIG 1 = %lx SIG 2 = %lx\nSIG 3 =%lx SIG 4 = %lx\n"
+             "SIG 5 = %lx\nGOOD POP = %ld BAD POP = %ld\nGOOD TOWNS = %d GOOD CASTLE = %d\n"
+             "BAD TOWNS = %d BAD CASTLE = %d\nSEED = %d START SEED=%d\n"
+             "GAME TURN=%d NO.PEOPLE=%d / %d\n BATTLE[0]=%d,BATTLE[1]=%d\nSCORE=%ld",
+             CORE_AVAIL_CHIP, CORE_AVAIL_FAST, CORE_THE_PROT1, 0UL, CORE_THE_PROT1, 0UL, 0UL,
+             (long)core_good_pop(0), (long)core_good_pop(1),
+             (int)stats_town_tally(0), (int)stats_city_count(0),
+             (int)stats_town_tally(1), (int)stats_city_count(1),
+             (int)seed, (int)start_seed, (int)game_turn, (int)no_peeps, 0xd0,   /* asm:17029 */
+             (int)battle_won(0), (int)battle_won(1), (long)score_long);
+    amiga_text(game_pixels, 0x20, 0x10, text);
+}
+static void core_debug_click(void)
+{
+    core_debug_layout(0);
+    if (!core_check_cancel(core_end_ok, NULL)) return;
+    core_req.kind = CORE_REQ_NONE; left_button = 2;
+}
+
 static void core_draw_game_options(void)
 {
     core_requester(0x10,0x10,0x120,0xb0,core_end_ok,core_end_cancel,1);
@@ -1016,6 +1067,7 @@ static void core_draw_requester(void)
     } else if (core_req.kind == CORE_REQ_GAME) core_draw_game_options();
     else if (core_req.kind == CORE_REQ_WORLD) core_draw_world();
     else if (core_req.kind == CORE_REQ_FILE) core_draw_file();
+    else if (core_req.kind == CORE_REQ_DEBUG) core_draw_debug();
     core_serial_draw();
     if (core_disk_message) core_draw_disk_message();
     else if (core_req.kind == CORE_REQ_SET) {
@@ -1858,5 +1910,5 @@ static void _do_war(void) { core_war(player); }
 static void _do_flood(void) { core_flood(player); }
 static void _do_quake(void) { core_quake(player,xoff,yoff,___newrand); }
 static void _do_volcano(void) { core_volcano(player,xoff,yoff,___newrand); }
-static void _do_funny(void) { core_do_funny(); }
+static PORT_UNUSED void _do_funny(void) { core_do_funny(); }
 /* Ordinary _set_frame branches, asm:5728-5743,5846-5861. */
