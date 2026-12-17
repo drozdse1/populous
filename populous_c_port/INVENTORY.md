@@ -332,7 +332,7 @@ C functions parsed: 533; reachable from `main()`: 499; empty wrappers: 30.
 | _make_map | 1420 | 9 | 0 | migrated | modules/02_rules.c:167 `core_make_map_region` (name via _make_map); modules/02_rules.c:194 `_make_map` (name) |  |
 | _draw_map | 1543 | 10 | 0 | migrated | modules/01_preamble.c:173 `_draw_map` (name); modules/02_rules.c:115 `core_draw_map` (name); modules/03_ui_save.c:1852 `_draw_it` (name via _draw_map) |  |
 | _mod_map | 1594 | 0 | 0 | unused in original | - | no path from the original entry |
-| _zoom_map | 1658 | 1 | 1 | migrated | modules/04_render_input.c:319 `core_toolbar` (doc); modules/05_serial.c:1118 `core_serial_shortcut` (doc) |  |
+| _zoom_map | 1658 | 1 | 1 | migrated | modules/04_render_input.c:319 `core_toolbar` (doc); modules/05_serial.c:1123 `core_serial_shortcut` (doc) |  |
 | _set_tend_icons | 2455 | 5 | 0 | migrated | modules/03_ui_save.c:347 `core_game_side` (doc) |  |
 | _set_mode_icons | 2526 | 6 | 0 | migrated | modules/03_ui_save.c:347 `core_game_side` (doc) |  |
 | _lower_point | 2571 | 2 | 0 | migrated | modules/02_rules.c:1558 `original_lower_point` (name) |  |
@@ -383,9 +383,9 @@ C functions parsed: 533; reachable from `main()`: 499; empty wrappers: 30.
 | _sort | 11016 | 1 | 0 | migrated | modules/03_ui_save.c:777 `core_file_directory` (doc) |  |
 | _do_message | 11098 | 4 | 0 | migrated | modules/03_ui_save.c:966 `core_disk_layout` (doc) |  |
 | _get_a_message | 11143 | 1 | 0 | migrated | modules/04_render_input.c:445 `game_handle_event` (body) | only weak evidence (body mention); reviewed: was partial; resumable core_msg_* requester (modules/05_serial.c, header cites asm:11143-11181) |
-| _serial_message | 11185 | 2 | 0 | migrated | modules/05_serial.c:238 `core_serial_message` (name) |  |
-| _two_players | 11265 | 2 | 1 | migrated | modules/03_ui_save.c:381 `core_game_options_click` (doc); modules/03_ui_save.c:854 `core_file_back` (doc); modules/05_serial.c:511 `core_y8_tail` (doc) |  |
-| _try_serial | 11903 | 1 | 0 | migrated | modules/05_serial.c:797 `core_try_evaluate` (doc-cite-part) | only partial line citations; reviewed: was partial; resumable core_two_* / core_try_* steps (modules/05_serial.c, header cites asm:11903-12102) |
+| _serial_message | 11185 | 2 | 0 | migrated | modules/05_serial.c:243 `core_serial_message` (name) |  |
+| _two_players | 11265 | 2 | 1 | migrated | modules/03_ui_save.c:381 `core_game_options_click` (doc); modules/03_ui_save.c:854 `core_file_back` (doc); modules/05_serial.c:516 `core_y8_tail` (doc) |  |
+| _try_serial | 11903 | 1 | 0 | migrated | modules/05_serial.c:802 `core_try_evaluate` (doc-cite-part) | only partial line citations; reviewed: was partial; resumable core_two_* / core_try_* steps (modules/05_serial.c, header cites asm:11903-12102) |
 | _check_cancel | 12106 | 14 | 0 | migrated | modules/03_ui_save.c:213 `core_check_cancel` (name) |  |
 | _put_in_string | 12163 | 1 | 0 | migrated | modules/03_ui_save.c:1296 `core_world_line` (doc-cite) |  |
 | _show_world | 12190 | 3 | 1 | migrated | modules/02_rules.c:2249 `core_decode` (doc); modules/02_rules.c:2320 `core_leave_end` (doc); modules/03_ui_save.c:381 `core_game_options_click` (doc) (+2) |  |
@@ -399,7 +399,7 @@ C functions parsed: 533; reachable from `main()`: 499; empty wrappers: 30.
 | _code | 14793 | 1 | 0 | migrated | modules/02_rules.c:2239 `core_code` (name) |  |
 | _decode | 14900 | 1 | 0 | migrated | modules/02_rules.c:2249 `core_decode` (name) |  |
 | _paint_the_map | 15123 | 1 | 0 | migrated | modules/02_rules.c:1382 `core_paint_the_map` (name) |  |
-| _waitfor | 15278 | 1 | 0 | migrated | modules/05_serial.c:927 `core_serial_vblank` (doc) |  |
+| _waitfor | 15278 | 1 | 0 | migrated | modules/05_serial.c:932 `core_serial_vblank` (doc) |  |
 | _write_iff | 15297 | 0 | 0 | unused in original | - | no path from the original entry |
 | _save_picture_body | 15576 | 1 | 0 | unused in original | - | no path from the original entry |
 | _pack_picture_bits | 15627 | 1 | 0 | unused in original | - | no path from the original entry |
@@ -422,17 +422,17 @@ C functions parsed: 533; reachable from `main()`: 499; empty wrappers: 30.
 | _a_putpixel | 16758 | 4 | 0 | migrated | modules/02_rules.c:131 `core_a_putpixel` (name) |  |
 | _sprite_to_amiga | 16783 | 1 | 0 | host adapter | - | reviewed: was missing; AllocMem + _convert_sprite into hardware-sprite format; the pointer is drawn by graphics_blit (core_pointer_frames, modules/02_rules.c) |
 | _get_a_dir | 16841 | 1 | 0 | migrated | modules/03_ui_save.c:777 `core_file_directory` (doc) |  |
-| _set_baud_rate | 16955 | 1 | 0 | migrated | modules/05_serial.c:891 `_set_baud_rate` (name) |  |
+| _set_baud_rate | 16955 | 1 | 0 | migrated | modules/05_serial.c:896 `_set_baud_rate` (name) |  |
 | _free_amiga_sprites | 16964 | 1 | 0 | host adapter | - | reviewed: was missing; FreeMem of the hardware-sprite buffers; nothing to free on the host |
-| _check_serial | 16984 | 2 | 0 | migrated | modules/05_serial.c:121 `core_check_serial` (name) |  |
+| _check_serial | 16984 | 2 | 0 | migrated | modules/05_serial.c:126 `core_check_serial` (name) |  |
 | _display_debug | 17015 | 1 | 0 | migrated | modules/02_rules.c:2678 `ensure_prg_screen` (doc); modules/03_ui_save.c:1015 `core_debug_layout` (doc) | F9 debug requester: ___display_debug/core_draw_debug/core_debug_click (modules/03_ui_save.c), bound in game_handle_event (key_3EBBE asm:927-934). Host adapter values: AvailMem = stock A500 (512 KiB chip, no fast), SIG 2 (long at $24) = 0; see README "F9 debug requester" |
 | _save_game | 17123 | 1 | 0 | migrated | modules/03_ui_save.c:625 `core_save_game` (name) |  |
 | _checksum | 17389 | 1 | 0 | migrated | modules/03_ui_save.c:531 `core_save_checksum` (doc) |  |
 | _load_game | 17412 | 1 | 0 | migrated | modules/03_ui_save.c:647 `core_load_game` (name) |  |
-| _get_message | 17707 | 1 | 1 | migrated | modules/02_rules.c:1410 `core_paint_cycle` (doc); modules/05_serial.c:398 `core_serial_tick` (doc); modules/05_serial.c:502 `core_serial_continue` (doc) |  |
+| _get_message | 17707 | 1 | 1 | migrated | modules/02_rules.c:1410 `core_paint_cycle` (doc); modules/05_serial.c:403 `core_serial_tick` (doc); modules/05_serial.c:507 `core_serial_continue` (doc) |  |
 | _clear_send | 18234 | 3 | 0 | migrated | modules/02_rules.c:1451 `core_clear_terrain_mailboxes` (doc) |  |
-| _write_full | 18258 | 1 | 0 | migrated | modules/05_serial.c:282 `core_write_full` (name) |  |
-| _read_full | 18299 | 1 | 0 | migrated | modules/05_serial.c:302 `core_read_full` (name) |  |
+| _write_full | 18258 | 1 | 0 | migrated | modules/05_serial.c:287 `core_write_full` (name) |  |
+| _read_full | 18299 | 1 | 0 | migrated | modules/05_serial.c:307 `core_read_full` (name) |  |
 | _do_action | 18376 | 1 | 1 | migrated | modules/02_rules.c:1443 `core_paint_mana` (doc); modules/02_rules.c:1467 `core_consume_from` (doc); modules/02_rules.c:2375 `core_custom_start` (doc via core_custom_new_map) (+4) |  |
 | _keyboard | 19037 | 5 | 0 | host adapter | - | empty wrapper ignored: `_keyboard`; 1 hardware access(es) |
 | _newrand | 19129 | 13 | 0 | migrated | modules/04_render_input.c:626 `___newrand` (doc) |  |
@@ -448,7 +448,7 @@ C functions parsed: 533; reachable from `main()`: 499; empty wrappers: 30.
 | _make_copper | 19699 | 3 | 0 | host adapter | modules/03_ui_save.c:1248 `core_draw_lord` (doc) | empty wrapper ignored: `_make_copper`; 1 hardware access(es) |
 | _reset_screen | 19777 | 2 | 0 | host adapter | - | 3 hardware access(es) |
 | _show_screen | 19782 | 2 | 0 | host adapter | modules/03_ui_save.c:1248 `core_draw_lord` (doc) | 2 hardware access(es) |
-| _waittof | 19791 | 2 | 0 | host adapter | modules/03_ui_save.c:1169 `core_lord_speak` (doc); modules/03_ui_save.c:1192 `core_lord_vblank` (doc); modules/05_serial.c:927 `core_serial_vblank` (doc) | 2 hardware access(es) |
+| _waittof | 19791 | 2 | 0 | host adapter | modules/03_ui_save.c:1169 `core_lord_speak` (doc); modules/03_ui_save.c:1192 `core_lord_vblank` (doc); modules/05_serial.c:932 `core_serial_vblank` (doc) | 2 hardware access(es) |
 | _change_palette | 19801 | 0 | 0 | unused in original | - | no path from the original entry |
 | _convert_sprite | 19823 | 1 | 0 | migrated | modules/03_ui_save.c:26 `core_draw_pointer` (doc) |  |
 | _insert_sprite | 19849 | 1 | 0 | host adapter | - | reviewed: was missing; writes hardware-sprite control words into the copper/sprite list; SDL draws the pointer |
@@ -456,11 +456,11 @@ C functions parsed: 533; reachable from `main()`: 499; empty wrappers: 30.
 | _move_pointer | 19928 | 1 | 0 | migrated | modules/03_ui_save.c:26 `core_draw_pointer` (doc) |  |
 | _text | 19973 | 19 | 0 | migrated | modules/03_ui_save.c:48 `amiga_text` (name) |  |
 | _set_serial | 20031 | 2 | 0 | host adapter | modules/03_ui_save.c:48 `amiga_text` (doc-cite) | 5 hardware access(es) |
-| _clear_serial | 20051 | 5 | 0 | migrated | modules/05_serial.c:119 `core_clear_serial` (name) |  |
-| _r_ser_buff | 20058 | 0 | 1 | host adapter | modules/05_serial.c:101 `core_serial_pump` (doc) | 2 hardware access(es) |
+| _clear_serial | 20051 | 5 | 0 | migrated | modules/05_serial.c:124 `core_clear_serial` (name) |  |
+| _r_ser_buff | 20058 | 0 | 1 | host adapter | modules/05_serial.c:106 `core_serial_pump` (doc) | 2 hardware access(es) |
 | _w_ser_buff | 20072 | 0 | 1 | host adapter | - | 1 hardware access(es) |
-| _read_serial | 20080 | 5 | 0 | migrated | modules/05_serial.c:137 `core_read_serial` (name) |  |
-| _write_serial | 20141 | 7 | 0 | host adapter | modules/05_serial.c:128 `core_write_serial` (name) | 1 hardware access(es) |
+| _read_serial | 20080 | 5 | 0 | migrated | modules/05_serial.c:142 `core_read_serial` (name) |  |
+| _write_serial | 20141 | 7 | 0 | host adapter | modules/05_serial.c:133 `core_write_serial` (name) | 1 hardware access(es) |
 | _PROTECT3 | 20191 | 0 | 0 | unused in original | - | no path from the original entry |
 | _PlaySound | 20307 | 3 | 0 | migrated | modules/02_rules.c:1677 `core_PlaySound` (name) |  |
 | _setsound | 20390 | 1 | 0 | migrated | modules/02_rules.c:1667 `core_setsound` (name) |  |
@@ -476,8 +476,8 @@ C functions parsed: 533; reachable from `main()`: 499; empty wrappers: 30.
 | _long_asc | 21046 | 1 | 0 | migrated | modules/02_rules.c:2170 `core_long_asc` (name) |  |
 | _word_asc | 21054 | 5 | 0 | migrated | modules/02_rules.c:2170 `core_long_asc` (doc-cite) |  |
 | _uword_asc | 21063 | 2 | 0 | migrated | modules/02_rules.c:2170 `core_long_asc` (doc-cite) |  |
-| _compress | 21105 | 2 | 0 | migrated | modules/05_serial.c:166 `core_compress` (name) |  |
-| _decompress | 21126 | 1 | 0 | migrated | modules/05_serial.c:171 `core_decompress` (name) |  |
+| _compress | 21105 | 2 | 0 | migrated | modules/05_serial.c:171 `core_compress` (name) |  |
+| _decompress | 21126 | 1 | 0 | migrated | modules/05_serial.c:176 `core_decompress` (name) |  |
 | _PROTECT1 | 21940 | 0 | 0 | unused in original | - | no path from the original entry |
 | _the_prot5 | 21942 | 0 | 2 | unused in original | - | reviewed: was missing; not code: a protection data word (ORI.B #0 = $0000) read by _display_debug and written by _start_game; no caller |
 | _PROTECT2 | 21947 | 0 | 0 | unused in original | - | no path from the original entry |
