@@ -22,6 +22,8 @@ endif
 CFLAGS ?= -Wall -Wextra -std=c11 -O2
 LDLIBS += $(SDL_LIBS)
 TEST_TIMEOUT ?= 20s
+# test_game's default suite outgrew 20s under ASan/UBSan (2026-12-16: 20.3s on ext4).
+GAME_TEST_TIMEOUT ?= 30s
 # `timeout` is GNU coreutils; macOS has none by default (brew coreutils: gtimeout).
 # Without either, tests simply run without a time limit.
 TIMEOUT_BIN ?= $(firstword $(shell command -v timeout 2>/dev/null) $(shell command -v gtimeout 2>/dev/null))
@@ -86,14 +88,14 @@ tests/test_game_sanitize: tests/test_game.c populous_init.c populous_prg.c sdl_l
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZER_FLAGS) $(LDFLAGS) $< sdl_lowlevel.c land_data.c level_data.c graphics.c audio.c title_music.c intro_data.c pop_log.c serial_link.c -o $@ $(LDLIBS)
 
 test-game: tests/test_game
-	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) ./tests/test_game
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(GAME_TEST_TIMEOUT)) ./tests/test_game
 
 test: test-game
 
 test-sanitize: test-game-sanitize
 .PHONY: test-game-sanitize
 test-game-sanitize: tests/test_game_sanitize
-	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(TEST_TIMEOUT)) ./tests/test_game_sanitize
+	SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(call with_timeout,$(GAME_TEST_TIMEOUT)) ./tests/test_game_sanitize
 endif
 
 PYTHON ?= python3
