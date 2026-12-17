@@ -1,19 +1,22 @@
 /* serial_link.c - the byte channel that replaces the Amiga serial cable.
- * See serial_link.h. Non-blocking POSIX TCP plus an in-memory test pair. */
-#ifndef _POSIX_C_SOURCE
+ * See serial_link.h. Non-blocking POSIX TCP plus an in-memory test pair.
+ * Native Windows (_WIN32) builds only the in-memory pair: TCP host/join and
+ * the socketpair report "not available", so single play builds and runs. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "serial_link.h"
 
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef _WIN32
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <time.h>
@@ -21,6 +24,7 @@
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
+#endif
 #endif
 
 #define SERIAL_RETRY_MS 500
@@ -40,8 +44,10 @@ struct SerialLink {
     int fd, listen_fd;            /* tcp */
     int ever_open;
     uint64_t retry_at;
+#ifndef _WIN32
     struct sockaddr_storage address;
     socklen_t address_size;
+#endif
     uint16_t port;
     char description[96];
 };
@@ -77,12 +83,14 @@ static size_t queue_pop(ByteQueue *queue, void *data, size_t size)
     return size;
 }
 
+#ifndef _WIN32
 static uint64_t now_ms(void)
 {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
 }
+#endif
 
 static SerialLink *link_new(int kind)
 {
@@ -121,6 +129,7 @@ static void set_error(char *error, size_t size, const char *what, int code)
 {
     if (error && size) snprintf(error, size, "%s: %s", what, code ? strerror(code) : "failed");
 }
+#ifndef _WIN32
 static int make_nonblocking(int fd)
 {
     int flags = fcntl(fd, F_GETFL, 0);
@@ -259,11 +268,33 @@ static void tcp_transfer(SerialLink *link)
         tcp_drop(link); return;   /* 0: orderly shutdown by the peer */
     }
 }
+#else
+#define SERIAL_LINK_NO_TCP "TCP two-player mode is not available in the native Windows build"
+SerialLink *serial_link_tcp_host(uint16_t port, char *error, size_t error_size)
+{
+    (void)port;
+    if (error && error_size) snprintf(error, error_size, "%s", SERIAL_LINK_NO_TCP);
+    return NULL;
+}
+SerialLink *serial_link_tcp_join(const char *host, uint16_t port, char *error, size_t error_size)
+{
+    (void)host; (void)port;
+    if (error && error_size) snprintf(error, error_size, "%s", SERIAL_LINK_NO_TCP);
+    return NULL;
+}
+int serial_link_stream_pair(SerialLink **a, SerialLink **b) { (void)a; (void)b; return 0; }
+/* Only memory links exist here; these keep the shared paths below linkable. */
+static void tcp_drop(SerialLink *link) { link->state = SERIAL_LINK_CLOSED; link->tx.head = link->tx.size = 0; }
+static void tcp_transfer(SerialLink *link) { (void)link; }
+#endif
 
 SerialLinkState serial_link_poll(SerialLink *link)
 {
     if (!link) return SERIAL_LINK_CLOSED;
     if (link->kind == LINK_MEMORY || link->state == SERIAL_LINK_CLOSED) return link->state;
+#ifdef _WIN32
+    return link->state;
+#else
     if (link->state == SERIAL_LINK_CONNECTING) {
         if (link->kind == LINK_TCP_HOST) {
             int fd = accept(link->listen_fd, NULL, NULL);
@@ -276,6 +307,7 @@ SerialLinkState serial_link_poll(SerialLink *link)
     }
     if (link->state == SERIAL_LINK_OPEN) tcp_transfer(link);
     return link->state;
+#endif
 }
 
 SerialLinkState serial_link_state(const SerialLink *link) { return link ? link->state : SERIAL_LINK_CLOSED; }
@@ -299,6 +331,7 @@ int serial_link_reopen(SerialLink *link)
             link->state = link->peer->state = SERIAL_LINK_OPEN;
         return 1;
     }
+#ifndef _WIN32
     if (link->kind == LINK_TCP_HOST) {
         uint16_t port = link->port;
         int fd = tcp_listen(&port, NULL, 0);
@@ -310,6 +343,7 @@ int serial_link_reopen(SerialLink *link)
         link->retry_at = 0; link->state = SERIAL_LINK_CONNECTING;
         return 1;
     }
+#endif
     return 0;
 }
 

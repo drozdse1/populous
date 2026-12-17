@@ -825,7 +825,7 @@ missing export.
 | Clang | Untested here (no clang installed) | `a4_state.h:24` accepts `__clang__`; `05_serial.c:29` uses `__attribute__((fallthrough))` |
 | macOS (Apple clang, Homebrew SDL2) | Untested | Makefile Darwin branch exists; no `timeout` by default (`gtimeout`) |
 | ARM64 Linux | Untested | no architecture-specific code found; the multiarch paths in the local `env.sh` are x86-64 only |
-| Native Windows / MSVC | Unsupported | `serial_link.c:8-16` uses BSD sockets/`poll` without a Winsock branch; `win_posix.h` only covers the asset loaders and save requester; tests use `fork`/`waitpid`/`getifaddrs` (`tests/test_net.c`), `mkdtemp`/`setenv` (`tests/test_*.c`); Makefile requires GNU make (`define`, `$(call)`, `$(abspath)`) and a POSIX shell |
+| Native Windows / MSVC | Builds in CI (CMake), single play only; untested at runtime | `serial_link.c` builds only the in-memory pair under `_WIN32`: `--host`/`--join` and TWO PLAYERS report "TCP two-player mode is not available in the native Windows build" (no Winsock branch); `win_posix.h` only covers the asset loaders and save requester; tests use `fork`/`waitpid`/`getifaddrs` (`tests/test_net.c`), `mkdtemp`/`setenv` (`tests/test_*.c`); Makefile requires GNU make (`define`, `$(call)`, `$(abspath)`) and a POSIX shell |
 | Big-endian hosts | Untested | the A4 store is host-endian (`a4_state.h:20`); big-endian views are composed explicitly (`modules/02_rules.c:17-22`), but never run on a big-endian machine |
 | Non-GCC/Clang/MSVC compilers | Unsupported | `a4_state.h:31-34` then lacks packed/may-alias accessors |
 
@@ -2335,7 +2335,7 @@ or unreachable from the entry, and the 37 hand reviews are in
 
 | What | Status |
 | --- | --- |
-| Native Windows/MSVC, non-GCC/Clang compilers | unsupported (see "Supported platforms") |
+| Native Windows/MSVC | builds, single play only, no TCP two-player; non-GCC/Clang/MSVC compilers unsupported (see "Supported platforms") |
 | macOS, ARM64, big-endian, Clang | unverified |
 | Physical serial or modem link | not supported; TCP only |
 | User landscapes LAND4..8 | supported as files in the data directory (not on the original disk) |
